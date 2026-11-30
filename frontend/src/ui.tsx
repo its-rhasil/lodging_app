@@ -148,6 +148,40 @@ export function DateTimeInput({ onChange, required, dateOnly }: {
   );
 }
 
+// Time only, with the same typed hour (1-12) / minute / AM-PM boxes as DateTimeInput (owner,
+// 2026-11-28: cashbook entries take their date from the page). Reports "HH:mm" (24-hour), or ""
+// while incomplete. Blank minute means :00.
+export function TimeInput({ onChange, required }: { onChange: (value: string) => void; required?: boolean }) {
+  const [hour, setHour] = useState("");
+  const [minute, setMinute] = useState("");
+  const [ampm, setAmpm] = useState(new Date().getHours() >= 12 ? "PM" : "AM");
+  const pad = (n: number) => String(n).padStart(2, "0");
+
+  const h = Number(hour);
+  const m = minute === "" ? 0 : Number(minute);
+  const ok = hour !== "" && Number.isInteger(h) && h >= 1 && h <= 12 && Number.isInteger(m) && m >= 0 && m <= 59;
+
+  useEffect(() => {
+    onChange(ok ? `${pad((h % 12) + (ampm === "PM" ? 12 : 0))}:${pad(m)}` : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hour, minute, ampm]);
+
+  return (
+    <div className="row">
+      <input type="number" inputMode="numeric" min={1} max={12} step={1} placeholder="hh" style={{ width: 70 }}
+             value={hour} onChange={(e) => setHour(e.target.value)} required={required || minute !== ""}
+             aria-label="Hour (1-12)" />
+      <span>:</span>
+      <input type="number" inputMode="numeric" min={0} max={59} step={1} placeholder="mm" style={{ width: 70 }}
+             value={minute} onChange={(e) => setMinute(e.target.value)} aria-label="Minute (0-59)" />
+      <select value={ampm} onChange={(e) => setAmpm(e.target.value)} aria-label="AM or PM">
+        <option value="AM">AM</option>
+        <option value="PM">PM</option>
+      </select>
+    </div>
+  );
+}
+
 // In-app confirmation (instead of the browser's own pop-up).
 export function ConfirmModal({ title, message, confirmLabel, onConfirm, onClose, danger }: {
   title: string;

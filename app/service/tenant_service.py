@@ -6,7 +6,7 @@ from app.core.principal import SYSTEM, Actor
 from app.core.security import hash_password, validate_email_address, validate_new_password
 from app.core.errors import ValidationFailed
 from app.models import StayPlan, Tenant, TenantSettings, User
-from app.service import audit_service
+from app.service import audit_service, cashbook_service
 
 # The one plan every tenant starts with (data-model.md §4.3). Others are added by the tenant admin.
 DAILY_PLAN = {"name": "Full day", "period_hours": 24, "grace_minutes": 30, "is_daily": True}
@@ -36,6 +36,9 @@ def create_tenant(db: Session, *, name: str, contact_email: str, contact_phone: 
     db.flush()
     db.add(TenantSettings(tenant_id=tenant.id))
     db.add(StayPlan(tenant_id=tenant.id, **DAILY_PLAN))
+    # Starting books (owner, 2026-11-28): Cash drawer, system accounts, expense accounts and
+    # a "Cash" payment method, so the desk can take a payment from day one.
+    cashbook_service.seed_books(db, tenant.id)
     admin = User(tenant_id=tenant.id, email=admin_email, name=admin_name,
                  hashed_password=hash_password(admin_password), role_code="tenant_admin")
     db.add(admin)

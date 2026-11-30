@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from app.models import AuditEvent, Folio, Room, Stay
-from tests.factories import daily_plan, log_in, make_room, make_room_type, make_tenant, make_user
+from tests.factories import daily_plan, log_in, make_room, make_room_type, make_tenant, make_user, method_id
 
 
 @pytest.fixture
@@ -44,7 +44,8 @@ def check_in(db, client, tenant):
 
 def pay(client, stay_id, amount):
     return client.post(f"/stays/{stay_id}/folio/payments",
-                       json={"amount": amount, "method": "cash", "idempotency_key": str(uuid.uuid4())})
+                       json={"amount": amount, "payment_method_id": method_id(client),
+                             "idempotency_key": str(uuid.uuid4())})
 
 
 def folio_of(db, stay_id):
@@ -128,7 +129,8 @@ def test_guest_in_credit_needs_a_refund_first(db, client, tenant, manager):
     assert res.status_code == 409
     assert res.json()["code"] == "refund_required"
 
-    client.post(f"/stays/{stay_id}/folio/refunds", json={"amount": "500", "method": "cash", "reason": "Change"})
+    client.post(f"/stays/{stay_id}/folio/refunds",
+                json={"amount": "500", "payment_method_id": method_id(client), "reason": "Change"})
     assert client.post(f"/stays/{stay_id}/checkout").status_code == 200
 
 

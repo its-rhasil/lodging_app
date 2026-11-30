@@ -1,16 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ApiError, api } from "../api";
 import { TXN_LABELS, balanceClass, dateTime, localInputToIso, money } from "../format";
 import { useSession } from "../session";
-import { PAYMENT_METHODS, type Offer, type Room, type StayDetail, type StayPlan, type Transaction } from "../types";
+import type { Guest, Offer, PaymentMethod, Room, StayDetail, StayPlan, Transaction } from "../types";
 import { ActionButton, DateTimeInput, ErrorBox, FormModal, Loading, Modal, ReasonModal } from "../ui";
 import { useLoad } from "../useLoad";
 
 type Dialog =
   | { kind: "payment" } | { kind: "charge" } | { kind: "refund" } | { kind: "extend" }
   | { kind: "change-room" } | { kind: "convert" } | { kind: "checkout" } | { kind: "correct-price" }
-  | { kind: "cancel" }
+  | { kind: "cancel" } | { kind: "edit-guest" }
   | { kind: "waive"; txn: Transaction } | { kind: "reverse"; txn: Transaction };
 
 export function StayPage() {
@@ -37,6 +37,9 @@ export function StayPage() {
       <div className="row between">
         <div>
           <h1>Room {stay.room_number} · {stay.guest.full_name}</h1>
+          {can("guest.update") && (
+            <ActionButton className="link" onClick={() => setDialog({ kind: "edit-guest" })}>Edit guest</ActionButton>
+          )}
           <span className="muted">
             {stay.guest.phone} · {stay.stay_plan_name} · {stay.occupancy} guest(s) · in {dateTime(stay.actual_check_in_at)}
             {stay.actual_checkout_at && ` · out ${dateTime(stay.actual_checkout_at)}`}
@@ -93,7 +96,7 @@ export function StayPage() {
                 <td>{TXN_LABELS[t.txn_type]}</td>
                 <td>
                   {t.description}
-                  {t.payment_method && ` ${t.payment_method.replace("_", " ")}`}
+                  {t.payment_method && ` · ${t.payment_method.replace("_", " ")}`}
                   {t.reference && <span className="muted"> · {t.reference}</span>}
                   {t.related_txn_id && <span className="muted"> · for #{t.related_txn_id}</span>}
                   {t.reason && <div className="muted">{t.reason}</div>}
@@ -120,6 +123,7 @@ export function StayPage() {
       {dialog?.kind === "change-room" && <ChangeRoomDialog stay={stay} onClose={close} />}
       {dialog?.kind === "convert" && <ConvertDialog stay={stay} onClose={close} />}
       {dialog?.kind === "correct-price" && <CorrectPriceDialog stay={stay} onClose={close} />}
+      {dialog?.kind === "edit-guest" && <EditGuestDialog guest={stay.guest} onClose={close} />}
       {dialog?.kind === "cancel" && (
         <ReasonModal title="Cancel this check-in?" submitLabel="Cancel check-in" onClose={close}
                      label="All charges are reversed and the room becomes available. Why is it being cancelled?"
@@ -240,29 +244,62 @@ function CheckoutDialog({ stay, balance, onClose }: { stay: StayDetail; balance:
   );
 }
 
+// The lodge's own active payment methods (owner, 2026-11-28), e.g. "GPay → SBI current".
+// Starts on the first one; the list is set up under Setup → Accounts & payment methods.
 function MethodSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { data } = useLoad(() => api.get<PaymentMethod[]>("/payment-methods"));
+  const active = (data ?? []).filter((m) => m.is_active);
+  useEffect(() => {
+    if (!value && active.length > 0) onChange(String(active[0].id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, data]);
   return (
     <label>Method
-      <select value={value} onChange={(e) => onChange(e.target.value)}>
-        {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m.replace("_", " ")}</option>)}
+      <select value={value} onChange={(e) => onChange(e.target.value)} required>
+        {!data && <option value="">Loading…</option>}
+        {active.map((m) => <option key={m.id} value={m.id}>{m.name} → {m.account_name}</option>)}
       </select>
+      {data && active.length === 0 && <span className="muted">No payment methods yet: ask a manager to add one.</span>}
     </label>
   );
 }
 
 function PaymentDialog({ stayId, owed, onClose }: { stayId: number; owed: number; onClose: () => void }) {
   const [amount, setAmount] = useState(owed > 0 ? owed.toFixed(2) : "");
-  const [method, setMethod] = useState("cash");
+  const [method, setMethod] = useState("");
   const [reference, setReference] = useState("");
   // One key per submission: a double tap or a retry after a network error records the payment once.
   const [key] = useState(() => crypto.randomUUID());
   return (
     <FormModal title="Take payment" submitLabel="Record payment" onClose={onClose}
                onSubmit={() => api.post(`/stays/${stayId}/folio/payments`,
-                 { amount, method, reference: reference || null, idempotency_key: key })}>
+                 { amount, payment_method_id: Number(method), reference: reference || null, idempotency_key: key })}>
       <label>Amount<input type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required autoFocus /></label>
       <MethodSelect value={method} onChange={setMethod} />
       <label>Reference (optional, e.g. UPI id)<input value={reference} onChange={(e) => setReference(e.target.value)} /></label>
+    </FormModal>
+  );
+}
+
+// Correct the guest's details (owner, 2026-11-26): PATCH /guests/{id}. The form starts with the
+// current details; the server only saves (and audits) what actually changed, normalises the phone
+// like at check-in, and refuses an empty name or phone. An empty email or address removes it.
+// The guest is shared by all of this person's stays, so this is for typos, not for a wrong guest.
+function EditGuestDialog({ guest, onClose }: { guest: Guest; onClose: () => void }) {
+  const [name, setName] = useState(guest.full_name);
+  const [phone, setPhone] = useState(guest.phone);
+  const [email, setEmail] = useState(guest.email ?? "");
+  const [address, setAddress] = useState(guest.address ?? "");
+  return (
+    <FormModal title="Edit guest" submitLabel="Save" onClose={onClose}
+               onSubmit={() => api.patch(`/guests/${guest.id}`, {
+                 full_name: name, phone, email: email.trim() || null, address: address.trim() || null,
+               })}>
+      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} required autoFocus /></label>
+      <label>Phone<input value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={25} required inputMode="tel" /></label>
+      <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+      <label>Address<textarea value={address} onChange={(e) => setAddress(e.target.value)} maxLength={300} rows={2} /></label>
+      <p className="muted">This changes the guest on all their stays. If the wrong person was checked in, don't edit them here.</p>
     </FormModal>
   );
 }
@@ -281,11 +318,11 @@ function ChargeDialog({ stayId, onClose }: { stayId: number; onClose: () => void
 
 function RefundDialog({ stayId, credit, onClose }: { stayId: number; credit: number; onClose: () => void }) {
   const [amount, setAmount] = useState(credit.toFixed(2));
-  const [method, setMethod] = useState("cash");
+  const [method, setMethod] = useState("");
   const [reason, setReason] = useState("");
   return (
     <FormModal title="Refund" submitLabel="Record refund" danger onClose={onClose}
-               onSubmit={() => api.post(`/stays/${stayId}/folio/refunds`, { amount, method, reason })}>
+               onSubmit={() => api.post(`/stays/${stayId}/folio/refunds`, { amount, payment_method_id: Number(method), reason })}>
       <label>Amount (up to {money(credit)})<input type="number" min="0.01" step="0.01" max={credit} value={amount} onChange={(e) => setAmount(e.target.value)} required /></label>
       <MethodSelect value={method} onChange={setMethod} />
       <label>Reason<input value={reason} onChange={(e) => setReason(e.target.value)} required /></label>

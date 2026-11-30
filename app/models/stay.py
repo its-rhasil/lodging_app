@@ -42,6 +42,8 @@ class Stay(Base):
             unique=True, postgresql_where=text("status = 'active'"),
         ),
         Index("ix_stays_tenant_status", "tenant_id", "status"),
+        # Guest register date filters (owner, 2026-11-28): a range on the check-in time.
+        Index("ix_stays_tenant_check_in", "tenant_id", "actual_check_in_at"),
     )
 
     id = Column(Integer, primary_key=True)

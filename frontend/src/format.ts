@@ -20,6 +20,38 @@ export function dateTime(value: string | null | undefined): string {
   }).format(new Date(value));
 }
 
+// Separate date and time in the lodge's timezone, as written in a paper register: "28/11/26", "6:19 pm".
+export function dateShort(value: string | null | undefined): string {
+  if (!value) return "";
+  return new Intl.DateTimeFormat("en-GB", { timeZone: timezone, day: "2-digit", month: "2-digit", year: "2-digit" })
+    .format(new Date(value));
+}
+
+export function timeShort(value: string | null | undefined): string {
+  if (!value) return "";
+  return new Intl.DateTimeFormat("en-IN", { timeZone: timezone, hour: "numeric", minute: "2-digit", hour12: true })
+    .format(new Date(value));
+}
+
+// "2026-11-16" plus n days, as "YYYY-MM-DD" (UTC arithmetic, so no timezone shift).
+export function shiftDate(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+// "2026-11-16" -> "Mon, 16 Nov 2026".
+export function longDate(date: string): string {
+  return new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short", year: "numeric" })
+    .format(new Date(`${date}T00:00:00Z`));
+}
+
+// Today's date in the lodge's timezone, as "YYYY-MM-DD" (en-CA formats dates that way).
+export function todayInLodge(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" })
+    .format(new Date());
+}
+
 // For <input type="datetime-local">: the value is local wall-clock time without an offset.
 // The API needs an aware datetime, so convert with the browser's offset (the desk's own clock).
 export function localInputToIso(value: string): string {

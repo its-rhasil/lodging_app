@@ -9,7 +9,6 @@ from sqlalchemy.sql import func
 from app.database import Base
 
 TXN_TYPES = ("room_charge", "charge", "payment", "refund", "waiver", "reversal")
-PAYMENT_METHODS = ("cash", "upi", "card", "bank_transfer", "other")
 
 
 def _sql_list(values: tuple[str, ...]) -> str:
@@ -47,6 +46,8 @@ class FolioTransaction(Base):
     __tablename__ = "folio_transactions"
     __table_args__ = (
         UniqueConstraint("folio_id", "id", name="uq_folio_transactions_folio_id_id"),
+        # Target of the cashbook's tenant-safe link (cashbook.py, owner 2026-11-24).
+        UniqueConstraint("tenant_id", "id", name="uq_folio_transactions_tenant_id_id"),
         ForeignKeyConstraint(
             ["tenant_id", "folio_id"], ["folios.tenant_id", "folios.id"],
             name="fk_folio_transactions_folio",
@@ -81,9 +82,23 @@ class FolioTransaction(Base):
             " OR (txn_type <> 'room_charge' AND period_no IS NULL AND period_start_at IS NULL)",
             name="ck_txn_period",
         ),
+        # >>> EXPLANATION (review note; delete this block once agreed) >>>
+        # Payment methods are the lodge's own (owner, 2026-11-28), so the fixed-list rule
+        # ck_txn_payment_method is gone. A payment/refund now stores:
+        # - payment_method_id: the lodge's method (same-lodge FK);
+        # - payment_method:    that method's NAME at the time, so a renamed method doesn't
+        #   rewrite old bills, and rows from before this change (no id) still read "upi".
+        # ck_txn_method_id_required: new payments/refunds must have the id. In the real
+        # database the migration adds it NOT VALID, so it applies to new rows only: old rows
+        # are append-only and can't be updated to get an id.
+        # <<< EXPLANATION <<<
+        ForeignKeyConstraint(
+            ["tenant_id", "payment_method_id"], ["payment_methods.tenant_id", "payment_methods.id"],
+            name="fk_folio_transactions_payment_method",
+        ),
         CheckConstraint(
-            f"payment_method IS NULL OR payment_method IN ({_sql_list(PAYMENT_METHODS)})",
-            name="ck_txn_payment_method",
+            "txn_type NOT IN ('payment', 'refund') OR payment_method_id IS NOT NULL",
+            name="ck_txn_method_id_required",
         ),
         CheckConstraint(
             "(txn_type IN ('payment', 'refund')) = (payment_method IS NOT NULL)",
@@ -112,7 +127,8 @@ class FolioTransaction(Base):
     posting_key = Column(String)
     period_no = Column(Integer)
     period_start_at = Column(DateTime(timezone=True))  # when the period accrued
-    payment_method = Column(String)
+    payment_method = Column(String)       # the method's name at the time (see above)
+    payment_method_id = Column(Integer)   # the lodge's method; NULL on rows from before 2026-11-28
     reference = Column(String)
     related_txn_id = Column(BigInteger)
     reason = Column(String)

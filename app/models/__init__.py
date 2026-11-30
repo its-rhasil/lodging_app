@@ -12,5 +12,6 @@ from app.models.room import RoomType, RoomTypeRate, Room
 from app.models.guest import Guest
 from app.models.stay import Stay, StayRoomMove
 from app.models.folio import Folio, FolioTransaction
+from app.models.cashbook import Account, LedgerEntry, PaymentMethod
 from app.models.audit import AuditEvent
 from app.models import ddl  # noqa: F401  (append-only triggers for create_all)

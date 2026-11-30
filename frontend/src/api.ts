@@ -18,7 +18,7 @@ export class ApiError extends Error {
 
 type Query = Record<string, string | number | undefined | null>;
 
-async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+function buildUrl(path: string, query?: Query): string {
   let url = BASE + path;
   if (query) {
     const params = new URLSearchParams();
@@ -28,10 +28,12 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
     const text = params.toString();
     if (text) url += "?" + text;
   }
+  return url;
+}
 
-  let res: Response;
+async function send(method: string, url: string, body?: unknown): Promise<Response> {
   try {
-    res = await fetch(url, {
+    return await fetch(url, {
       method,
       credentials: "include",
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
@@ -40,15 +42,32 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
   } catch {
     throw new ApiError(0, "network_error", "Can't reach the server. Check the connection.", null);
   }
+}
 
-  if (res.status === 204) return undefined as T;
+async function failure(res: Response): Promise<ApiError> {
   const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const message = data?.message ?? `Request failed (${res.status}).`;
-    if (res.status === 401) window.dispatchEvent(new Event("session-expired"));
-    throw new ApiError(res.status, data?.code ?? "http_error", message, data?.details ?? null);
-  }
-  return data as T;
+  const message = data?.message ?? `Request failed (${res.status}).`;
+  if (res.status === 401) window.dispatchEvent(new Event("session-expired"));
+  return new ApiError(res.status, data?.code ?? "http_error", message, data?.details ?? null);
+}
+
+async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+  const res = await send(method, buildUrl(path, query), body);
+  if (res.status === 204) return undefined as T;
+  if (!res.ok) throw await failure(res);
+  return (await res.json().catch(() => null)) as T;
+}
+
+// A file from the API (e.g. the guest register CSV), saved by the browser under the server's name.
+async function download(path: string, query: Query | undefined, fallbackName: string): Promise<void> {
+  const res = await send("GET", buildUrl(path, query));
+  if (!res.ok) throw await failure(res);
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? fallbackName;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(await res.blob());
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 export const api = {
@@ -57,6 +76,7 @@ export const api = {
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
   put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
   delete: <T>(path: string) => request<T>("DELETE", path),
+  download,
 };
 
 export function errorText(err: unknown): string {

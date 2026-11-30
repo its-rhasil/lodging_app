@@ -7,7 +7,7 @@ import pytest
 
 from app.models import AuditEvent
 from tests.factories import (
-    daily_plan, log_in, make_guest, make_room, make_room_type, make_tenant, make_user,
+    daily_plan, log_in, make_guest, make_room, make_room_type, make_tenant, make_user, method_id,
 )
 
 
@@ -52,7 +52,7 @@ def check_in(db, client, tenant, room, name="Ravi Kumar", phone="9876543210"):
 
 def pay(client, stay_id, amount):
     client.post(f"/stays/{stay_id}/folio/payments",
-                json={"amount": amount, "method": "cash", "idempotency_key": str(uuid.uuid4())})
+                json={"amount": amount, "payment_method_id": method_id(client), "idempotency_key": str(uuid.uuid4())})
 
 
 # --- dashboard -----------------------------------------------------------------

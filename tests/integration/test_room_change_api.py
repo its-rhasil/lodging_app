@@ -8,7 +8,7 @@ import pytest
 
 from app.models import AuditEvent, Room, StayRoomMove
 from tests.factories import (
-    daily_plan, log_in, make_plan, make_room, make_room_type, make_stay, make_tenant, make_user,
+    daily_plan, log_in, make_plan, make_room, make_room_type, make_stay, make_tenant, make_user, method_id,
 )
 
 
@@ -145,7 +145,7 @@ def test_same_room_and_checked_out_stay_are_rejected(db, client, tenant, rooms, 
     assert move(client, stay_id, rooms["101"]).json()["code"] == "same_room"
 
     client.post(f"/stays/{stay_id}/folio/payments",
-                json={"amount": "1000", "method": "cash", "idempotency_key": str(uuid.uuid4())})
+                json={"amount": "1000", "payment_method_id": method_id(client), "idempotency_key": str(uuid.uuid4())})
     client.post(f"/stays/{stay_id}/checkout")
     assert move(client, stay_id, rooms["201"]).json()["code"] == "stay_not_active"
 

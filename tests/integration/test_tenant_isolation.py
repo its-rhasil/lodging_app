@@ -13,22 +13,27 @@ Routes come from app.main.ROUTERS: a new route fails test_every_path_id_route_is
 test_every_route_without_a_path_id_is_covered until it is added below.
 """
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 
 import pytest
 from fastapi.routing import APIRoute
 
 from app.main import ROUTERS
-from app.models import AuditEvent, Folio, FolioTransaction, Guest, TenantSettings
+from app.models import (
+    Account, AuditEvent, Folio, FolioTransaction, Guest, LedgerEntry, PaymentMethod, TenantSettings,
+)
 from app.service.posting_service import post_due_room_charges
 from tests.factories import (
-    daily_plan, log_in, make_plan, make_room, make_room_type, make_stay, make_tenant, make_user,
+    account_id as find_account, daily_plan, log_in, make_plan, make_room, make_room_type, make_stay, make_tenant,
+    make_user,
 )
 
 # Path parameter -> which of tenant B's rows to use.
 PATH_IDS = {
     "plan_id": "plan", "room_type_id": "room_type", "room_id": "room", "user_id": "user",
-    "stay_id": "stay", "txn_id": "txn",
+    "stay_id": "stay", "txn_id": "txn", "entry_id": "entry", "account_id": "account",
+    "guest_id": "guest", "method_id": "method",
 }
 # A valid body for routes that need one, so the request reaches the lookup (and its 404).
 BODIES = {
@@ -43,10 +48,14 @@ BODIES = {
     ("POST", "/stays/{stay_id}/cancel"): {"reason": "x"},
     ("POST", "/stays/{stay_id}/folio/charges"): {"amount": "10", "description": "x"},
     ("POST", "/stays/{stay_id}/folio/payments"): {
-        "amount": "10", "method": "cash", "idempotency_key": "6f1c2a52-2f0e-4c1a-9a3e-2b7b0c1d9e11"},
-    ("POST", "/stays/{stay_id}/folio/refunds"): {"amount": "10", "method": "cash", "reason": "x"},
+        "amount": "10", "payment_method_id": 1, "idempotency_key": "6f1c2a52-2f0e-4c1a-9a3e-2b7b0c1d9e11"},
+    ("POST", "/stays/{stay_id}/folio/refunds"): {"amount": "10", "payment_method_id": 1, "reason": "x"},
     ("POST", "/stays/{stay_id}/folio/transactions/{txn_id}/waive"): {"amount": "10", "reason": "x"},
     ("POST", "/stays/{stay_id}/folio/transactions/{txn_id}/reverse"): {"reason": "x"},
+    ("POST", "/cashbook/entries/{entry_id}/reverse"): {"reason": "x"},
+    ("PATCH", "/accounts/{account_id}"): {"name": "Renamed"},
+    ("PATCH", "/payment-methods/{method_id}"): {"name": "Renamed"},
+    ("PATCH", "/guests/{guest_id}"): {"full_name": "Renamed"},
 }
 QUERY = {("GET", "/rooms/{room_id}/offers"): {"occupancy": 1}}
 
@@ -78,8 +87,26 @@ def tenant_b(db):
     folio = db.query(Folio).filter_by(stay_id=stay.id).one()
     post_due_room_charges(db, folio, stay, datetime(2026, 11, 1, 12, tzinfo=timezone.utc))
     txn = db.query(FolioTransaction).filter_by(folio_id=folio.id).first()
+    entry = _ledger_expense(db, tenant, "Tea")
     return {"plan": daily_plan(db, tenant), "room_type": room_type, "room": make_room(db, tenant, room_type=room_type),
-            "user": user, "stay": stay, "txn": txn}
+            "user": user, "stay": stay, "txn": txn, "entry": entry,
+            "account": db.get(Account, find_account(db, tenant, "Cash drawer")),
+            "method": db.query(PaymentMethod).filter_by(tenant_id=tenant.id, name="Cash").one(),
+            "guest": db.get(Guest, stay.guest_id)}
+
+
+def _ledger_expense(db, tenant, description):
+    """A hand-entered expense (Electricity <- Cash drawer) on 2026-11-16 (the fake clock's day)."""
+    entry = LedgerEntry(
+        tenant_id=tenant.id, entry_type="expense", amount=Decimal("50.00"),
+        debit_account_id=find_account(db, tenant, "Electricity"),
+        credit_account_id=find_account(db, tenant, "Cash drawer"),
+        occurred_at=datetime(2026, 11, 16, 6, tzinfo=timezone.utc), business_date=date(2026, 11, 16),
+        description=description,
+    )
+    db.add(entry)
+    db.flush()
+    return entry
 
 
 @pytest.mark.parametrize("method,path", ROUTES, ids=lambda v: str(v))
@@ -126,9 +153,14 @@ B_PHONE = "+919812300077"
 LIST_REQUESTS = [
     ("/audit", None, True),
     ("/auth/me", None, True),
+    ("/accounts", None, True),
+    ("/cashbook", {"date": "2026-11-16"}, True),
+    ("/payment-methods", None, True),
     ("/dashboard", None, True),
     ("/guests", {"phone": "98123 00077"}, True),
     ("/guests", {"q": "zzb"}, True),
+    ("/guest-register", None, True),
+    ("/guest-register/export", {"date_from": "2026-11-01", "date_to": "2026-11-30"}, True),
     ("/room-types", None, True),
     ("/rooms", None, True),
     ("/settings", None, False),            # checked with B_TIMEZONE instead
@@ -149,6 +181,10 @@ WRITES_WITHOUT_PATH_ID = {
     ("POST", "/stay-plans"): "no ids in the body; the tenant comes from the session",
     ("POST", "/users"): "no ids in the body; the tenant comes from the session",
     ("PATCH", "/settings"): "test_settings_update_changes_only_the_callers_tenant",
+    ("POST", "/cashbook/entries"): "test_ids_in_the_body_from_tenant_b_are_404[expense_b_account]",
+    ("POST", "/cashbook/corrections"): "test_ids_in_the_body_from_tenant_b_are_404[correction_b_account]",
+    ("POST", "/accounts"): "no ids in the body; the tenant comes from the session",
+    ("POST", "/payment-methods"): "test_ids_in_the_body_from_tenant_b_are_404[method_b_account]",
 }
 
 
@@ -194,6 +230,11 @@ def marked_b(db):
     left.status, left.actual_checkout_at = "checked_out", datetime(2026, 11, 2, 10, tzinfo=timezone.utc)
     db.add(AuditEvent(tenant_id=tenant.id, actor_type="tenant_user", actor_user_id=admin.id,
                       action="room.created", entity_type="room", entity_id="1", summary="ZZB audit row"))
+    _ledger_expense(db, tenant, "ZZB expense")  # the cashbook day of 2026-11-16
+    bank = Account(tenant_id=tenant.id, name="ZZB Bank", kind="asset", is_money=True)  # accounts list
+    db.add(bank)
+    db.flush()
+    db.add(PaymentMethod(tenant_id=tenant.id, name="ZZB Pay", account_id=bank.id))  # methods list
     db.flush()
     return admin
 
@@ -237,7 +278,8 @@ def test_settings_update_changes_only_the_callers_tenant(db, client, marked_b, a
 # --- 3. Ids inside request bodies ---------------------------------------------------------
 
 BODY_ID_CASES = ["change_room", "room_create", "room_update", "room_type_create", "room_type_update",
-                 "reverse_b_txn", "waive_b_txn"]
+                 "reverse_b_txn", "waive_b_txn", "pay_with_b_method", "expense_b_account", "method_b_account",
+                 "correction_b_account"]
 
 
 @pytest.mark.parametrize("ids_from", ["tenant_b", "own"])
@@ -255,14 +297,19 @@ def test_ids_in_the_body_from_tenant_b_are_404(db, client, fake_clock, tenant_b,
     a_folio = db.query(Folio).filter_by(stay_id=a_stay.id).one()
     post_due_room_charges(db, a_folio, a_stay, datetime(2026, 11, 1, 13, tzinfo=timezone.utc))
     a_txn = db.query(FolioTransaction).filter_by(folio_id=a_folio.id).first()
+    a_drawer = find_account(db, tenant_a, "Cash drawer")
+    a_electricity = find_account(db, tenant_a, "Electricity")
+    a_cash = db.query(PaymentMethod).filter_by(tenant_id=tenant_a.id, name="Cash").one().id
     log_in(client, db, admin)
     db.commit()
 
     if ids_from == "tenant_b":
         room_id, type_id, plan_id, txn_id = (tenant_b["room"].id, tenant_b["room_type"].id,
                                              tenant_b["plan"].id, tenant_b["txn"].id)
+        money_id, method = tenant_b["account"].id, tenant_b["method"].id
     else:
         room_id, type_id, plan_id, txn_id = a_free_room.id, a_other_type.id, a_extra_plan.id, a_txn.id
+        money_id, method = a_drawer, a_cash
     a_daily = daily_plan(db, tenant_a).id
     rates = [{"stay_plan_id": a_daily, "occupancy": occ, "price": "1000"} for occ in (1, 2)]
     rates.append({"stay_plan_id": plan_id, "occupancy": 1, "price": "500"})
@@ -275,6 +322,15 @@ def test_ids_in_the_body_from_tenant_b_are_404(db, client, fake_clock, tenant_b,
         "reverse_b_txn": ("POST", f"/stays/{a_stay.id}/folio/transactions/{txn_id}/reverse", {"reason": "x"}),
         "waive_b_txn": ("POST", f"/stays/{a_stay.id}/folio/transactions/{txn_id}/waive",
                         {"amount": "10", "reason": "x"}),
+        "pay_with_b_method": ("POST", f"/stays/{a_stay.id}/folio/payments",
+                              {"amount": "10", "payment_method_id": method,
+                               "idempotency_key": "0b6c7a3e-1f1e-4b8a-9d55-3c2a1e0f7d21"}),
+        "expense_b_account": ("POST", "/cashbook/entries",
+                              {"entry_type": "expense", "amount": "10", "money_account_id": money_id,
+                               "other_account_id": a_electricity}),
+        "method_b_account": ("POST", "/payment-methods", {"name": "A GPay", "account_id": money_id}),
+        "correction_b_account": ("POST", "/cashbook/corrections",
+                                 {"money_account_id": money_id, "counted_amount": "10"}),
     }
     method, url, body = requests[case]
     res = client.request(method, url, json=body)

@@ -6,9 +6,10 @@ from functools import lru_cache
 
 from app.core.security import generate_token, get_token_expiry, hash_password, hash_token
 from app.models import (
-    Folio, Guest, Room, RoomType, RoomTypeRate, Stay, StayPlan, Tenant, TenantSettings, User,
-    UserPermissionOverride, UserSession,
+    Account, Folio, Guest, PaymentMethod, Room, RoomType, RoomTypeRate, Stay, StayPlan, Tenant, TenantSettings,
+    User, UserPermissionOverride, UserSession,
 )
+from app.service import cashbook_service
 
 DEFAULT_PASSWORD = "password123"
 _seq = itertools.count(1)
@@ -31,7 +32,29 @@ def make_tenant(db, name: str | None = None, status: str = "active") -> Tenant:
     db.add(TenantSettings(tenant_id=tenant.id))
     db.add(StayPlan(tenant_id=tenant.id, name="Full day", period_hours=24, grace_minutes=30, is_daily=True))
     db.flush()
+    cashbook_service.seed_books(db, tenant.id)  # Cash drawer, system accounts, "Cash" method
     return tenant
+
+
+def method_id(client, name: str = "Cash") -> int:
+    """The id of the logged-in user's lodge's payment method `name`, as the stay page finds it."""
+    methods = client.get("/payment-methods").json()
+    return next(m["id"] for m in methods if m["name"] == name)
+
+
+def account_id(db, tenant: Tenant, name: str) -> int:
+    return db.query(Account).filter_by(tenant_id=tenant.id, name=name).one().id
+
+
+def add_bank(db, tenant: Tenant, account: str = "SBI current", methods: tuple[str, ...] = ("UPI",)) -> int:
+    """A second money account with methods landing in it. Returns the account id."""
+    bank = Account(tenant_id=tenant.id, name=account, kind="asset", is_money=True)
+    db.add(bank)
+    db.flush()
+    for name in methods:
+        db.add(PaymentMethod(tenant_id=tenant.id, name=name, account_id=bank.id))
+    db.flush()
+    return bank.id
 
 
 def daily_plan(db, tenant: Tenant) -> StayPlan:

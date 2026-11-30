@@ -17,7 +17,7 @@ from app.core.permissions import ROLE_PERMISSIONS
 from app.core.principal import Principal
 from app.core.request_context import RequestMeta
 from app.database import Base
-from app.models import FolioTransaction, Stay
+from app.models import FolioTransaction, PaymentMethod, Stay
 from app.service import folio_service, room_service, stay_service
 from tests.conftest import _seed_rbac
 from tests.factories import daily_plan, make_room, make_tenant, make_user
@@ -48,7 +48,9 @@ def world(engine_committed):
         db.commit()
         principal = Principal(kind="tenant", user_id=user.id, tenant_id=tenant.id, role_code="manager",
                               permissions=ROLE_PERMISSIONS["manager"], session_id=0)
-        return {"engine": engine_committed, "principal": principal, "room_id": room.id, "plan_id": plan.id}
+        cash = db.query(PaymentMethod).filter_by(tenant_id=tenant.id, name="Cash").one().id
+        return {"engine": engine_committed, "principal": principal, "room_id": room.id, "plan_id": plan.id,
+                "cash": cash}
 
 
 def race(engine, *calls):
@@ -111,7 +113,7 @@ def test_same_payment_twice_in_parallel_records_once(world):
 
     def pay(db):
         return folio_service.record_payment(db, world["principal"], stay_id, amount=Decimal("500"),
-                                            method="cash", reference=None, idempotency_key=key,
+                                            payment_method_id=world["cash"], reference=None, idempotency_key=key,
                                             now=NOW, meta=META)
 
     results = race(world["engine"], pay, pay)
@@ -140,7 +142,8 @@ def test_payment_against_checkout(world):
 
     def pay(db):
         return folio_service.record_payment(db, world["principal"], stay_id, amount=Decimal("1000"),
-                                            method="cash", reference=None, idempotency_key=uuid.uuid4(),
+                                            payment_method_id=world["cash"], reference=None,
+                                            idempotency_key=uuid.uuid4(),
                                             now=NOW, meta=META)
 
     def checkout(db):

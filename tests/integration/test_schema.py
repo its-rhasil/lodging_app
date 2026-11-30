@@ -7,7 +7,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core.permissions import ROLE_PERMISSIONS
-from app.models import AuditEvent, Folio, FolioTransaction, RolePermission, Stay, User
+from app.models import AuditEvent, Folio, FolioTransaction, PaymentMethod, RolePermission, Stay, User
 from tests.factories import make_guest, make_room, make_stay, make_tenant, make_user, daily_plan
 
 
@@ -97,6 +97,8 @@ def test_only_room_charges_carry_period_fields(db, txn_type, direction, extra):
     tenant = make_tenant(db)
     stay = make_stay(db, tenant, make_user(db, tenant))
     folio = db.query(Folio).filter_by(stay_id=stay.id).one()
+    if txn_type == "payment":  # a valid payment apart from the period fields (2026-11-28: method id)
+        extra = {**extra, "payment_method_id": db.query(PaymentMethod).filter_by(tenant_id=tenant.id).first().id}
     db.add(FolioTransaction(
         tenant_id=tenant.id, folio_id=folio.id, txn_type=txn_type, direction=direction,
         amount=Decimal("100"), **extra,

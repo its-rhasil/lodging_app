@@ -5,7 +5,7 @@ import pytest
 from app.models import AuditEvent, RoomTypeRate, StayPlan
 from tests.factories import (
     DEFAULT_PASSWORD, daily_plan, log_in, make_plan, make_room, make_room_type, make_stay, make_tenant,
-    make_user,
+    make_user, method_id,
 )
 
 
@@ -143,7 +143,7 @@ def test_cancel_is_blocked_while_a_payment_stands(db, client, tenant, manager):
     login(db, client, manager)
     stay_id, _ = _check_in(db, client, tenant)
     folio = client.post(f"/stays/{stay_id}/folio/payments", json={
-        "amount": "500", "method": "cash", "idempotency_key": str(uuid.uuid4())}).json()
+        "amount": "500", "payment_method_id": method_id(client), "idempotency_key": str(uuid.uuid4())}).json()
     res = client.post(f"/stays/{stay_id}/cancel", json={"reason": "x"})
     assert res.status_code == 409
     assert res.json()["code"] == "payment_taken"

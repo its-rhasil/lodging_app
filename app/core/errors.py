@@ -70,6 +70,10 @@ CONSTRAINT_ERRORS: dict[str, tuple[str, str]] = {
     "uq_one_active_stay_per_room": ("room_occupied", "This room already has an active stay."),
     "uq_folio_posting_key": ("duplicate_posting", "This transaction was already recorded."),
     "uq_one_reversal_per_txn": ("already_reversed", "This transaction was already reversed."),
+    "uq_one_ledger_reversal_per_entry": ("already_reversed", "This entry was already reversed."),
+    "uq_ledger_folio_transaction": ("duplicate_posting", "This payment is already in the cashbook."),
+    "uq_account_name": ("account_name_taken", "An account with this name already exists."),
+    "uq_payment_method_name": ("payment_method_name_taken", "A payment method with this name already exists."),
 }
 
 

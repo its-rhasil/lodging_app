@@ -8,7 +8,7 @@ from datetime import timedelta
 import pytest
 
 from app.models import AuditEvent, Folio, FolioTransaction, Stay
-from tests.factories import daily_plan, log_in, make_room, make_room_type, make_tenant, make_user
+from tests.factories import daily_plan, log_in, make_room, make_room_type, make_tenant, make_user, method_id
 
 
 @pytest.fixture
@@ -49,10 +49,15 @@ def stay_id(db, client, tenant, manager):
     return check_in(db, client, tenant)
 
 
-def pay(client, stay_id, amount, key=None, method="cash"):
+def pay(client, stay_id, amount, key=None, method="Cash"):
     return client.post(f"/stays/{stay_id}/folio/payments", json={
-        "amount": amount, "method": method, "idempotency_key": str(key or uuid.uuid4()),
+        "amount": amount, "payment_method_id": method_id(client, method), "idempotency_key": str(key or uuid.uuid4()),
     })
+
+
+def refund(client, stay_id, amount, reason="Overpaid"):
+    return client.post(f"/stays/{stay_id}/folio/refunds",
+                       json={"amount": amount, "payment_method_id": method_id(client), "reason": reason})
 
 
 def txn_id(folio, txn_type, n=0):
@@ -121,11 +126,9 @@ def test_overpayment_is_allowed_while_staying(db, client, stay_id):
 
 def test_refund_is_limited_to_the_credit(db, client, stay_id):
     pay(client, stay_id, "1500")  # guest is 500 in credit
-    too_much = client.post(f"/stays/{stay_id}/folio/refunds",
-                           json={"amount": "600", "method": "cash", "reason": "Overpaid"})
+    too_much = refund(client, stay_id, "600")
     assert too_much.json()["code"] == "refund_exceeds_credit"
-    ok = client.post(f"/stays/{stay_id}/folio/refunds",
-                     json={"amount": "500", "method": "cash", "reason": "Overpaid"})
+    ok = refund(client, stay_id, "500")
     assert ok.status_code == 201
     assert ok.json()["balance"] == "0.00"
 
@@ -133,7 +136,7 @@ def test_refund_is_limited_to_the_credit(db, client, stay_id):
 def test_receptionist_cannot_refund(db, client, tenant, receptionist):
     login(db, client, receptionist)
     stay = check_in(db, client, tenant)
-    res = client.post(f"/stays/{stay}/folio/refunds", json={"amount": "1", "method": "cash", "reason": "x"})
+    res = refund(client, stay, "1", reason="x")
     assert res.status_code == 403
 
 
@@ -221,8 +224,8 @@ def test_pending_balance_rules_and_auto_close(db, client, stay_id, fake_clock):
 
     charge = client.post(f"/stays/{stay_id}/folio/charges", json={"amount": "50", "description": "x"})
     assert charge.json()["code"] == "stay_not_active"
-    refund = client.post(f"/stays/{stay_id}/folio/refunds", json={"amount": "1", "method": "cash", "reason": "x"})
-    assert refund.json()["code"] == "stay_not_active"
+    refund_res = refund(client, stay_id, "1", reason="x")
+    assert refund_res.json()["code"] == "stay_not_active"
     too_much = pay(client, stay_id, "1200")
     assert too_much.json()["code"] == "amount_exceeds_balance"
 

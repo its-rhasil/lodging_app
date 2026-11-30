@@ -157,6 +157,17 @@ th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); f
 th { color: var(--muted); font-weight: 600; background: var(--raised); }
 td.num, th.num { text-align: right; white-space: nowrap; }
 tr.reversed td { color: var(--muted); text-decoration: line-through; }
+/* Rows that work as a filter toggle (Cashbook accounts): the chosen row is highlighted. */
+tr.pickable { cursor: pointer; }
+tr.pickable:hover td { background: var(--raised); }
+tr.picked td, tr.picked:hover td { background: var(--primary-soft); }
+tr.picked td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
+tr.picked button.pick { color: var(--primary); font-weight: 700; }
+tr.total-row td { border-bottom: 2px solid var(--line); font-weight: 600; }
+button.pick {
+  border: none; background: none; padding: 0; min-height: auto; border-radius: 4px;
+  color: var(--text); font-weight: 600; text-align: left;
+}
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
 
 /* Room grid */
@@ -288,4 +299,36 @@ button.pill { cursor: pointer; }
 @media (max-width: 600px) {
   .app main { padding: 12px; }
   .app main.wide { padding: 12px 16px; }
+}
+
+/* Guest register: full width, with a little room left and right of the table (owner, 2026-11-28). */
+.register-page { padding: 0 32px; }
+@media (max-width: 600px) { .register-page { padding: 0; } }
+
+/* Printed Lodger's Register (2026-11-28): a ruled table like the lodge's paper book.
+   Hidden on screen; shown only when printing (see @media print below). */
+.print-only { display: none; }
+.lr-heading { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; font-size: 14px; }
+.lodger-register { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.lodger-register th, .lodger-register td {
+  border: 1px solid #000; padding: 4px; font-size: 10px; vertical-align: top; text-align: left;
+  overflow-wrap: anywhere;
+}
+.lodger-register th { text-align: center; vertical-align: middle; font-weight: 600; }
+.lodger-register tbody tr { height: 26mm; }            /* room to write the empty columns by hand */
+.lodger-register .lr-name { width: 26%; }
+.lr-line { border-bottom: 1px dotted #888; min-height: 4.2mm; line-height: 4.2mm; }
+.lr-label { font-weight: 600; }
+
+/* Printing (guest register, 2026-11-28): only the page content, black on white, full width. */
+@page { size: A4 landscape; margin: 8mm; }
+@media print {
+  .topbar, .offline-banner, .no-print { display: none !important; }
+  .print-only { display: block; }
+  .lodger-register tr { break-inside: avoid; }
+  .register-page { padding: 0; }
+  body, .app main { background: #fff; color: #000; max-width: none; padding: 0; }
+  .table-wrap { overflow: visible; border: none; }
+  th, td { font-size: 11px; padding: 4px; }
+  a { color: #000; text-decoration: none; }
 }

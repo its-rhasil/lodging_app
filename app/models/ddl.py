@@ -13,7 +13,7 @@ from sqlalchemy import DDL, event
 
 from app.database import Base
 
-APPEND_ONLY_TABLES = ("folio_transactions", "audit_events")
+APPEND_ONLY_TABLES = ("folio_transactions", "audit_events", "ledger_entries")
 
 CREATE_APPEND_ONLY_FUNCTION = """
 CREATE OR REPLACE FUNCTION forbid_update_delete() RETURNS trigger

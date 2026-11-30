@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { NavLink, Navigate, Outlet, Route, Routes, useLocation } from "react-router";
 import { useOnline } from "./online";
 import { AuditPage } from "./pages/AuditPage";
+import { CashbookPage } from "./pages/CashbookPage";
 import { CheckInPage } from "./pages/CheckInPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PendingPage } from "./pages/PendingPage";
+import { RegisterPage } from "./pages/RegisterPage";
+import { AccountsPage } from "./pages/setup/AccountsPage";
 import { PlansPage } from "./pages/setup/PlansPage";
 import { RoomTypesPage } from "./pages/setup/RoomTypesPage";
 import { RoomsPage } from "./pages/setup/RoomsPage";
@@ -27,11 +30,14 @@ export function App() {
         <Route path="check-in/:roomId" element={<CheckInPage />} />
         <Route path="stays/:stayId" element={<StayPage />} />
         <Route path="pending" element={<PendingPage />} />
+        <Route path="cashbook" element={<CashbookPage />} />
+        <Route path="register" element={<RegisterPage />} />
         <Route path="setup/plans" element={<PlansPage />} />
         <Route path="setup/room-types" element={<RoomTypesPage />} />
         <Route path="setup/rooms" element={<RoomsPage />} />
         <Route path="setup/users" element={<UsersPage />} />
         <Route path="setup/settings" element={<SettingsPage />} />
+        <Route path="setup/accounts" element={<AccountsPage />} />
         <Route path="audit" element={<AuditPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
@@ -43,7 +49,7 @@ function Layout() {
   const { me, can, logout } = useSession();
   const online = useOnline();
   const { pathname } = useLocation();
-  const isSetup = can("inventory.manage") || can("user.manage") || can("settings.manage");
+  const isSetup = can("inventory.manage") || can("user.manage") || can("settings.manage") || can("cashbook.record");
 
   return (
     <div className="app">
@@ -52,6 +58,8 @@ function Layout() {
         <nav className="row">
           <NavLink to="/" end>Rooms</NavLink>
           {can("folio.view") && <NavLink to="/pending">Pending balances</NavLink>}
+          {can("stay.view") && <NavLink to="/register">Guest register</NavLink>}
+          {can("cashbook.view") && <NavLink to="/cashbook">Cashbook</NavLink>}
           {isSetup && <SetupMenu />}
           {can("audit.view") && <NavLink to="/audit">Audit</NavLink>}
         </nav>
@@ -61,8 +69,8 @@ function Layout() {
           <button className="secondary small" onClick={logout}>Log out</button>
         </div>
       </header>
-      {/* The Rooms page uses the full width; every other page keeps the 1100px column. */}
-      <main className={pathname === "/" ? "wide" : undefined}>
+      {/* The Rooms page and the Guest register use the full width; every other page keeps the 1100px column. */}
+      <main className={pathname === "/" || pathname === "/register" ? "wide" : undefined}>
         <Outlet />
       </main>
     </div>
@@ -99,6 +107,7 @@ function SetupMenu() {
           {can("inventory.manage") && item("/setup/room-types", "Room types & rates")}
           {can("inventory.manage") && item("/setup/rooms", "Rooms")}
           {can("user.manage") && item("/setup/users", "Users")}
+          {can("cashbook.record") && item("/setup/accounts", "Accounts & payment methods")}
           {can("settings.manage") && item("/setup/settings", "Settings")}
         </div>
       )}

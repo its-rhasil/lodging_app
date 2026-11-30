@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from app.core.errors import Conflict, NotFound, PermissionDenied, ValidationFailed
 from app.models import Folio, FolioTransaction, RoomTypeRate, StayPlan
-from app.service import audit_service, posting_service
+from app.service import audit_service, cashbook_service, posting_service
 from app.service.room_type_service import get_room_type
 from app.service.stay_service import (
     _resolve_price, folio_balance, get_stay, lock_folio, lock_stay_and_room, stay_out,
@@ -133,6 +133,7 @@ def folio_out(db, folio):
             "period_no": t.period_no,
             "period_start_at": t.period_start_at,
             "payment_method": t.payment_method,
+            "payment_method_id": t.payment_method_id,
             "reference": t.reference,
             "related_txn_id": t.related_txn_id,
             "reason": t.reason,
@@ -192,9 +193,28 @@ def post_charge(db, principal, stay_id, *, amount, description, now, meta):
     return folio_out(db, folio)
 
 
-def record_payment(db, principal, stay_id, *, amount, method, reference, idempotency_key, now, meta):
-    """Returns (folio, created). A repeated key returns the original payment (created=False)."""
+def _require_active_method(method):
+    if not method.is_active:
+        raise ValidationFailed("This payment method is deactivated.", code="payment_method_inactive",
+                               details={"field": "payment_method_id"})
+
+
+def record_payment(db, principal, stay_id, *, amount, payment_method_id, reference, idempotency_key, now, meta):
+    """Returns (folio, created). A repeated key returns the original payment (created=False).
+
+    >>> EXPLANATION (review note; delete this block once agreed) >>>
+    Lodge-defined methods (owner, 2026-11-28)
+    - payment_method_id must be one of THIS lodge's methods (another lodge's id -> 404).
+    - The folio row stores the id and the method's name at the time (payment_method), so the
+      bill still reads "GPay" after the method is renamed.
+    - A repeated double-click is matched by its key BEFORE the "active" check, so it still
+      returns the original payment even if the method was deactivated in between.
+    - The ledger entry (into the method's money account) is added in this same transaction:
+      one commit below saves the folio row, the ledger entry and the audit row, or none.
+    <<< EXPLANATION <<<
+    """
     stay, folio = _open_folio(db, principal, stay_id, now)
+    method = cashbook_service.method_for_payment(db, principal.tenant_id, payment_method_id)
 
     # Double submit: same key on this folio -> the payment already exists.
     posting_key = f"pay:{idempotency_key}"
@@ -205,13 +225,14 @@ def record_payment(db, principal, stay_id, *, amount, method, reference, idempot
         )
     ).first()
     if existing is not None:
-        if existing.amount != amount or existing.payment_method != method:
+        if existing.amount != amount or existing.payment_method_id != method.id:
             raise Conflict("This payment key was already used for a different payment.",
                            code="idempotency_key_reused")
         db.commit()  # keep any room charges the catch-up just posted
         return folio_out(db, folio), False
 
     _require_open(folio)
+    _require_active_method(method)
     if stay.status == "checked_out":
         owed = folio_balance(db, folio.id)
         if amount > owed:
@@ -219,19 +240,23 @@ def record_payment(db, principal, stay_id, *, amount, method, reference, idempot
                                    code="amount_exceeds_balance")
 
     txn = _add(db, folio, principal, txn_type="payment", direction="credit", amount=amount,
-               payment_method=method, reference=(reference or "").strip() or None,
-               posting_key=posting_key)
+               payment_method=method.name, payment_method_id=method.id,
+               reference=(reference or "").strip() or None, posting_key=posting_key)
+    cashbook_service.record_folio_money(
+        db, txn, method, description=f"Room {stay.room.room_number} · {stay.guest.full_name}", now=now)
     _close_if_settled(db, stay, folio, now)
-    _audit(db, principal, meta, "payment.recorded", folio, txn, f"Room {stay.room.room_number} · Payment {amount} by {method} · {stay.guest.full_name}")
+    _audit(db, principal, meta, "payment.recorded", folio, txn, f"Room {stay.room.room_number} · Payment {amount} by {method.name} · {stay.guest.full_name}")
     db.commit()
     return folio_out(db, folio), True
 
 
-def record_refund(db, principal, stay_id, *, amount, method, reference, reason, now, meta):
+def record_refund(db, principal, stay_id, *, amount, payment_method_id, reference, reason, now, meta):
     stay, folio = _open_folio(db, principal, stay_id, now)
     _require_open(folio)
     _require_active_stay(stay)
     reason = _clean_reason(reason)
+    method = cashbook_service.method_for_payment(db, principal.tenant_id, payment_method_id)
+    _require_active_method(method)
 
     credit = -folio_balance(db, folio.id)
     if amount > credit:
@@ -239,8 +264,12 @@ def record_refund(db, principal, stay_id, *, amount, method, reference, reason, 
                                code="refund_exceeds_credit")
 
     txn = _add(db, folio, principal, txn_type="refund", direction="debit", amount=amount,
-               payment_method=method, reference=(reference or "").strip() or None, reason=reason)
-    _audit(db, principal, meta, "payment.refunded", folio, txn, f"Room {stay.room.room_number} · Refund {amount} by {method} · {stay.guest.full_name}", reason)
+               payment_method=method.name, payment_method_id=method.id,
+               reference=(reference or "").strip() or None, reason=reason)
+    # Ledger: the refund leaves the method's money account (same transaction, see record_payment).
+    cashbook_service.record_folio_money(
+        db, txn, method, description=f"Room {stay.room.room_number} · {stay.guest.full_name}", now=now)
+    _audit(db, principal, meta, "payment.refunded", folio, txn, f"Room {stay.room.room_number} · Refund {amount} by {method.name} · {stay.guest.full_name}", reason)
     db.commit()
     return folio_out(db, folio)
 
@@ -288,6 +317,13 @@ def reverse(db, principal, stay_id, txn_id, *, reason, now, meta):
     opposite = "credit" if original.direction == "debit" else "debit"
     txn = _add(db, folio, principal, txn_type="reversal", direction=opposite, amount=original.amount,
                related_txn_id=original.id, reason=reason)
+    # >>> EXPLANATION (review note; delete this block once agreed) >>>
+    # Cashbook: reversing a payment or refund means that money didn't really move, so its
+    # cash entry is cancelled too (a reversal row on the opposite side, dated now).
+    # Reversing a room charge, charge or waiver doesn't touch the cashbook: no cash moved.
+    # <<< EXPLANATION <<<
+    if original.txn_type in ("payment", "refund"):
+        cashbook_service.record_folio_reversal(db, original, txn, now=now)
     _close_if_settled(db, stay, folio, now)
     _audit(db, principal, meta, "folio.reversed", folio, txn, f"Room {stay.room.room_number} · Reversed transaction {original.id} · {stay.guest.full_name}", reason)
     db.commit()

@@ -30,7 +30,8 @@ def test_tenant_admin_has_every_permission():
 
 def test_manager_only_permissions_match_architecture():
     extra = ROLE_PERMISSIONS["manager"] - ROLE_PERMISSIONS["receptionist"]
-    assert extra == {"stay.backdate", "payment.refund", "folio.reverse", "folio.close_with_balance"}
+    assert extra == {"stay.backdate", "payment.refund", "folio.reverse", "folio.close_with_balance",
+                     "cashbook.view", "cashbook.record", "cashbook.reverse", "register.export"}
     assert ROLE_PERMISSIONS["receptionist"] <= ROLE_PERMISSIONS["manager"]
 
 

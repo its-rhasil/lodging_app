@@ -10,7 +10,7 @@ import pytest
 from app.models import AuditEvent, FolioTransaction
 from app.service import tenant_service
 from tests.factories import (
-    daily_plan, log_in, make_plan, make_room, make_room_type, make_tenant, make_user,
+    add_bank, daily_plan, log_in, make_plan, make_room, make_room_type, make_tenant, make_user, method_id,
 )
 
 
@@ -47,9 +47,10 @@ def check_in(client, room_id, plan_id, **extra):
     return res.json()["id"]
 
 
-def pay(client, stay_id, amount, method="cash"):
+def pay(client, stay_id, amount, method="Cash"):
     res = client.post(f"/stays/{stay_id}/folio/payments",
-                      json={"amount": amount, "method": method, "idempotency_key": str(uuid.uuid4())})
+                      json={"amount": amount, "payment_method_id": method_id(client, method),
+                            "idempotency_key": str(uuid.uuid4())})
     assert res.status_code in (200, 201), res.json()
     return res.json()
 
@@ -64,10 +65,11 @@ def room_charges(folio_body):
 
 # 1
 def test_regular_stay_inside_the_grace(db, client, tenant, receptionist, fake_clock):
+    add_bank(db, tenant, methods=("UPI",))
     as_user(db, client, receptionist)
     stay = check_in(client, room(db, tenant).id, daily_plan(db, tenant).id)
     fake_clock.advance(hours=24, minutes=20)
-    pay(client, stay, "1000", method="upi")
+    pay(client, stay, "1000", method="UPI")
     res = client.post(f"/stays/{stay}/checkout")
     assert (res.json()["folio"]["balance"], res.json()["folio"]["status"]) == ("0.00", "closed")
     assert len(room_charges(folio(client, stay))) == 1
@@ -159,7 +161,8 @@ def test_overpayment_needs_a_refund_before_checkout(db, client, tenant, manager)
     stay = check_in(client, room(db, tenant).id, daily_plan(db, tenant).id)
     pay(client, stay, "1200")
     assert client.post(f"/stays/{stay}/checkout").json()["code"] == "refund_required"
-    client.post(f"/stays/{stay}/folio/refunds", json={"amount": "200", "method": "cash", "reason": "Change"})
+    client.post(f"/stays/{stay}/folio/refunds",
+                json={"amount": "200", "payment_method_id": method_id(client), "reason": "Change"})
     assert client.post(f"/stays/{stay}/checkout").json()["folio"]["balance"] == "0.00"
 
 

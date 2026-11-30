@@ -8,8 +8,8 @@ from app.core.errors import register_error_handlers
 from app.core.request_context import request_id_middleware
 from app.database import get_db
 from app.routes import (
-    audit, auth, dashboard, folio, guest, platform_auth, room, room_type, settings as settings_routes,
-    stay, stay_plan, users,
+    audit, auth, cashbook, dashboard, folio, guest, platform_auth, register, room, room_type,
+    settings as settings_routes, stay, stay_plan, users,
 )
 
 
@@ -31,6 +31,7 @@ ROUTERS = (
     stay_plan.router, room_type.router, room.router,
     guest.router, stay.router, folio.router,
     dashboard.router, audit.router, settings_routes.router,
+    cashbook.router, cashbook.accounts_router, cashbook.methods_router, register.router,
 )
 for _router in ROUTERS:
     app.include_router(_router)
