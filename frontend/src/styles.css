@@ -122,6 +122,11 @@ a { color: var(--primary); }
 .menu-items a:hover { background: var(--raised); }
 
 .offline-banner { background: var(--danger); color: #fff; padding: 8px 16px; text-align: center; font-weight: 600; }
+.update-banner {
+  background: var(--primary); color: var(--primary-text); padding: 8px 16px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+}
+.update-banner button { background: var(--primary-text); color: var(--primary); border-color: var(--primary-text); }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; box-shadow: var(--shadow); }
 

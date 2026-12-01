@@ -8,7 +8,9 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: "autoUpdate",
+      // "prompt": a new version waits until staff press "Update now" (src/UpdateBanner.tsx),
+      // so a push never reloads the page under someone's half-filled form.
+      registerType: "prompt",
       includeAssets: ["icon.svg"],
       manifest: {
         name: "FrontdeskInn",

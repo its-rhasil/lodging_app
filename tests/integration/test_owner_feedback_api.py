@@ -213,3 +213,52 @@ def test_price_correction_rules(db, client, tenant, manager, receptionist):
     login(db, client, receptionist)
     assert client.post(f"/stays/{stay_id}/correct-price",
                        json={"agreed_price": "1000", "reason": "x"}).status_code == 403
+
+
+# --- price update from now on (owner, 2026-12-01) -------------------------------------------
+
+def _room_charges(client, stay_id):
+    folio = client.get(f"/stays/{stay_id}/folio").json()
+    return [(t["amount"], t["period_no"]) for t in folio["transactions"]
+            if t["txn_type"] == "room_charge" and not t["is_reversed"]]
+
+
+def test_update_price_applies_from_the_next_period(db, client, tenant, receptionist, fake_clock):
+    login(db, client, receptionist)
+    stay_id, _ = _check_in(db, client, tenant)
+    fake_clock.advance(hours=10)
+
+    res = client.post(f"/stays/{stay_id}/update-price", json={"agreed_price": "800", "reason": "Staying a week"})
+    assert res.status_code == 200, res.json()
+    assert res.json()["agreed_price"] == "800.00"
+    assert _room_charges(client, stay_id) == [("1000.00", 1)]  # day 1 keeps the old price
+
+    fake_clock.advance(hours=14, minutes=30)  # day 2 posts at the new price
+    assert _room_charges(client, stay_id) == [("1000.00", 1), ("800.00", 2)]
+    event = db.query(AuditEvent).filter_by(action="stay.price_updated").one()
+    assert (event.reason, event.changes["from_period"]) == ("Staying a week", [None, 2])
+
+
+def test_update_price_charges_a_started_period_at_the_old_price_first(db, client, tenant, receptionist, fake_clock):
+    login(db, client, receptionist)
+    stay_id, _ = _check_in(db, client, tenant)
+    fake_clock.advance(hours=24, minutes=30)  # day 2 is due but nobody opened the stay yet
+
+    client.post(f"/stays/{stay_id}/update-price", json={"agreed_price": "900", "reason": "Second week deal"})
+    fake_clock.advance(hours=24)
+    assert _room_charges(client, stay_id) == [("1000.00", 1), ("1000.00", 2), ("900.00", 3)]
+
+
+def test_update_price_rules(db, client, tenant, receptionist):
+    login(db, client, receptionist)
+    stay_id, _ = _check_in(db, client, tenant)
+    above = client.post(f"/stays/{stay_id}/update-price", json={"agreed_price": "1200", "reason": "x"})
+    assert above.json()["code"] == "price_above_listed"
+    same = client.post(f"/stays/{stay_id}/update-price", json={"agreed_price": "1000", "reason": "x"})
+    assert same.json()["code"] == "price_unchanged"
+    blank = client.post(f"/stays/{stay_id}/update-price", json={"agreed_price": "900", "reason": "  "})
+    assert blank.json()["code"] == "reason_required"
+
+    assert client.post(f"/stays/{stay_id}/cancel", json={"reason": "Wrong guest"}).status_code == 200
+    gone = client.post(f"/stays/{stay_id}/update-price", json={"agreed_price": "900", "reason": "x"})
+    assert gone.json()["code"] == "stay_not_active"

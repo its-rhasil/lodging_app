@@ -65,6 +65,12 @@ class CorrectPriceIn(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
+class UpdatePriceIn(BaseModel):
+    """A new agreed price from the next period on. Charges already posted keep the old price."""
+    agreed_price: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class OfferOut(BaseModel):
     """A plan the room offers at an occupancy, with its listed price per period."""
     stay_plan_id: int

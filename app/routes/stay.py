@@ -16,7 +16,7 @@ from app.core.request_context import RequestMeta, get_request_meta
 from app.database import get_db
 from app.schemas.stay import (
     CancelIn, ChangeRoomIn, CheckInRequest, CheckoutIn, ConvertIn, CorrectPriceIn, ExtendIn, StayDetailOut,
-    StayOut, StaySummary,
+    StayOut, StaySummary, UpdatePriceIn,
 )
 from app.service import folio_service, stay_read_service, stay_service
 
@@ -97,6 +97,15 @@ def correct_price(stay_id: int, payload: CorrectPriceIn,
                   meta: RequestMeta = Depends(get_request_meta)):
     """Manager-only (it reverses posted charges), like other reversals."""
     return folio_service.correct_price(db, principal, stay_id, now=now, meta=meta, **payload.model_dump())
+
+
+@router.post("/{stay_id}/update-price", response_model=StayOut)
+def update_price(stay_id: int, payload: UpdatePriceIn,
+                 principal: Principal = Depends(require_permission("stay.override_rate")),
+                 db: Session = Depends(get_db), now: datetime = Depends(get_now),
+                 meta: RequestMeta = Depends(get_request_meta)):
+    """The desk may do it (nothing posted is reversed), like setting the price at check-in."""
+    return folio_service.update_price(db, principal, stay_id, now=now, meta=meta, **payload.model_dump())
 
 
 @router.post("/{stay_id}/convert-to-daily", response_model=StayOut)

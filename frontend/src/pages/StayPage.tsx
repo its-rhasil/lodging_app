@@ -10,6 +10,7 @@ import { useLoad } from "../useLoad";
 type Dialog =
   | { kind: "payment" } | { kind: "charge" } | { kind: "refund" } | { kind: "extend" }
   | { kind: "change-room" } | { kind: "convert" } | { kind: "checkout" } | { kind: "correct-price" }
+  | { kind: "update-price" }
   | { kind: "cancel" } | { kind: "edit-guest" }
   | { kind: "waive"; txn: Transaction } | { kind: "reverse"; txn: Transaction };
 
@@ -64,6 +65,9 @@ export function StayPage() {
           <span className="muted">listed {money(stay.listed_price)} · {stay.discount_percent}% off</span>
         )}
         <span className="muted">grace {stay.grace_minutes} min</span>
+        {active && can("stay.override_rate") && (
+          <ActionButton className="link" onClick={() => setDialog({ kind: "update-price" })}>Update price</ActionButton>
+        )}
         {active && can("folio.reverse") && (
           <ActionButton className="link" onClick={() => setDialog({ kind: "correct-price" })}>Correct price</ActionButton>
         )}
@@ -123,6 +127,7 @@ export function StayPage() {
       {dialog?.kind === "change-room" && <ChangeRoomDialog stay={stay} onClose={close} />}
       {dialog?.kind === "convert" && <ConvertDialog stay={stay} onClose={close} />}
       {dialog?.kind === "correct-price" && <CorrectPriceDialog stay={stay} onClose={close} />}
+      {dialog?.kind === "update-price" && <UpdatePriceDialog stay={stay} onClose={close} />}
       {dialog?.kind === "edit-guest" && <EditGuestDialog guest={stay.guest} onClose={close} />}
       {dialog?.kind === "cancel" && (
         <ReasonModal title="Cancel this check-in?" submitLabel="Cancel check-in" onClose={close}
@@ -417,11 +422,43 @@ function CorrectPriceDialog({ stay, onClose }: { stay: StayDetail; onClose: () =
       <p className="muted">
         Now {money(stay.agreed_price)} per {stay.period_hours === 24 ? "day" : "period"} (listed {money(listed)}).
         Room charges already posted at {money(stay.agreed_price)} are reversed and posted again at the new price.
+        Use this only when the price was entered wrong; for a new deal from now on, use Update price.
       </p>
       <label>Correct price<input type="number" min="0.01" step="0.01" max={listed} value={price}
                                  onChange={(e) => setPrice(e.target.value)} required autoFocus /></label>
       <LowPriceWarning price={price} listed={listed} />
       <label>Reason<input value={reason} onChange={(e) => setReason(e.target.value)} required placeholder="e.g. typed 8 instead of 800" /></label>
+    </FormModal>
+  );
+}
+
+/* ---- How this works ----
+   Update price (owner, 2026-12-01): a new price agreed partway through the stay, e.g. the guest
+   stays longer at a lower rate, or a second guest joins. POST /stays/{id}/update-price.
+   - Nothing already on the bill changes. The period that has already started (today, for a full
+     day stay) is charged at the old price; the new price starts with the next one.
+   - Correct price (managers) is different: it is for a price entered WRONG, and re-charges
+     everything already posted at the new price. Both dialogs say which one to use.
+   - Same price rules as at check-in: not above the listed price; a reason is required and shows
+     in the Audit log.
+   ---- end ---- */
+function UpdatePriceDialog({ stay, onClose }: { stay: StayDetail; onClose: () => void }) {
+  const [price, setPrice] = useState("");
+  const [reason, setReason] = useState("");
+  const listed = Number(stay.listed_price);
+  const per = stay.period_hours === 24 ? "day" : "period";
+  return (
+    <FormModal title="Update the price" submitLabel="Update price" onClose={onClose}
+               onSubmit={() => api.post(`/stays/${stay.id}/update-price`, { agreed_price: price, reason })}>
+      <p className="muted">
+        Now {money(stay.agreed_price)} per {per} (listed {money(listed)}). The new price starts with the
+        next {per}. Charges already on the bill stay as they are.
+        If the price was entered wrong, ask a manager to use Correct price instead.
+      </p>
+      <label>New price per {per}<input type="number" min="0.01" step="0.01" max={listed} value={price}
+                                       onChange={(e) => setPrice(e.target.value)} required autoFocus /></label>
+      <LowPriceWarning price={price} listed={listed} />
+      <label>Reason<input value={reason} onChange={(e) => setReason(e.target.value)} required placeholder="e.g. staying a week, second guest joined" /></label>
     </FormModal>
   );
 }

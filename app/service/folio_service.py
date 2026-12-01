@@ -445,6 +445,58 @@ def correct_price(db, principal, stay_id, *, agreed_price, reason, now, meta):
     return stay_out(db, stay)
 
 
+# --- price update from now on (owner, 2026-12-01) ------------------------------------------
+
+# >>> EXPLANATION (review note; delete this block once agreed) >>>
+# Update price: the lodge agreed a NEW price partway through the stay (guest extends at a lower
+# rate, a second guest joins, a long-stay deal). Unlike correct_price above, nothing already
+# charged changes: those days were rightly charged at the old price.
+# Step by step:
+# 1. Lock the stay and room (like every money action), so a parallel request can't interleave.
+# 2. Only an active stay; same price rules as check-in (_resolve_price): never above the listed
+#    price, lower needs stay.override_rate. Same price again is refused. A reason is required
+#    because it is shown in the audit log next to the change.
+# 3. post_due_room_charges first: every period that has already started (incl. today's) is
+#    charged at the OLD price before the price changes. So the new price starts with the next
+#    period, never halfway through one, and the moment of pressing the button decides nothing.
+# 4. stay.agreed_price = new price. Posting reads agreed_price when it posts each period
+#    (posting_service), so every later period uses the new price automatically.
+# 5. Audit: "Room 101 · Price from next period: 1200 → 1000", with the reason and the period
+#    number the new price starts at.
+# No schema change: no new tables or columns.
+# <<< END EXPLANATION <<<
+def update_price(db, principal, stay_id, *, agreed_price, reason, now, meta):
+    """A new price from the next period on; charges already posted keep the old price."""
+    tenant_id = principal.tenant_id
+    reason = _clean_reason(reason)
+    stay, room = lock_stay_and_room(db, tenant_id, stay_id)
+    if stay.status != "active":
+        raise Conflict("Only an active stay's price can be changed.", code="stay_not_active")
+    new_price = _resolve_price(principal, stay.listed_price, agreed_price)
+    old_price = stay.agreed_price
+    if new_price == old_price:
+        raise ValidationFailed("That is already the price.", code="price_unchanged")
+
+    folio = lock_folio(db, stay)
+    posting_service.post_due_room_charges(db, folio, stay, now)
+    posted_periods = [
+        t.period_no for t in _transactions(db, folio.id)
+        if t.txn_type == "room_charge" and t.posting_key.startswith(f"room:{stay.stay_plan_id}:")
+    ]
+    from_period = max(posted_periods, default=0) + 1
+
+    stay.agreed_price = new_price
+    audit_service.record(
+        db, action="stay.price_updated", actor=principal.actor, tenant_id=tenant_id,
+        entity_type="stay", entity_id=stay.id,
+        summary=f"Room {room.room_number} · Price from next period: {old_price} → {new_price}",
+        changes={"agreed_price": [str(old_price), str(new_price)], "from_period": [None, from_period]},
+        reason=reason, meta=meta,
+    )
+    db.commit()
+    return stay_out(db, stay)
+
+
 # --- conversion (Day 3) ------------------------------------------------------------
 
 def convert_to_daily(db, principal, stay_id, *, agreed_price, rate_reason, now, meta):

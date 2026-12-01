@@ -45,6 +45,7 @@ BODIES = {
     ("PATCH", "/stays/{stay_id}/extend"): {"expected_checkout_at": "2026-12-01T10:00:00+00:00"},
     ("POST", "/stays/{stay_id}/change-room"): {"new_room_id": "A_ROOM"},
     ("POST", "/stays/{stay_id}/correct-price"): {"agreed_price": "10", "reason": "x"},
+    ("POST", "/stays/{stay_id}/update-price"): {"agreed_price": "10", "reason": "x"},
     ("POST", "/stays/{stay_id}/cancel"): {"reason": "x"},
     ("POST", "/stays/{stay_id}/folio/charges"): {"amount": "10", "description": "x"},
     ("POST", "/stays/{stay_id}/folio/payments"): {
