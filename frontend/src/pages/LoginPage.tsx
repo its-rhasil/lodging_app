@@ -31,11 +31,11 @@ export function LoginPage() {
         </div>
         <label>
           Email
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus autoComplete="username" />
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus autoComplete="username" data-error="Enter your email" />
         </label>
         <label>
           Password
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" data-error="Enter your password" />
         </label>
         <ErrorBox error={error} />
         <ActionButton type="submit" className="primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</ActionButton>

@@ -28,5 +28,6 @@ export function useTheme() {
     }
   }, [theme]);
 
-  return { theme, toggle: () => setTheme(theme === "dark" ? "light" : "dark") };
+  // setTheme: the sidebar's Light | Dark switch picks one directly (redesign, 2026-12-05).
+  return { theme, setTheme, toggle: () => setTheme(theme === "dark" ? "light" : "dark") };
 }

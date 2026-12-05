@@ -58,6 +58,37 @@ export function localInputToIso(value: string): string {
   return new Date(value).toISOString();
 }
 
+/* ---- How this works ----
+   lodgeDayStartIso: the exact moment a calendar day ("2026-12-05") begins in the lodge's timezone,
+   as an ISO time the API understands (Audit trail by day, owner 2026-12-05). It starts from midnight
+   UTC, measures how far the lodge's clock is from UTC at that moment, and shifts by that; a second
+   pass covers a day on which the clock changes (summer time).
+   ---- end ---- */
+export function lodgeDayStartIso(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  const wall = Date.UTC(y, m - 1, d);
+  const offsetAt = (instant: number) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+      hour: "numeric", minute: "numeric", second: "numeric",
+    }).formatToParts(new Date(instant));
+    const n = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    return Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second")) - instant;
+  };
+  let start = wall - offsetAt(wall);
+  start = wall - offsetAt(start);
+  return new Date(start).toISOString();
+}
+
+// "Sat, 5 Dec 2026" in the lodge's timezone (Rooms page heading, redesign 2026-12-05).
+export function dayLabel(value: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: timezone, weekday: "short", day: "numeric", month: "short", year: "numeric",
+  }).formatToParts(value);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("weekday")}, ${part("day")} ${part("month")} ${part("year")}`;
+}
+
 export function balanceClass(value: string): string {
   const n = Number(value);
   if (n > 0) return "owes";
@@ -73,3 +104,9 @@ export const TXN_LABELS: Record<string, string> = {
   waiver: "Waiver",
   reversal: "Reversal",
 };
+
+// The lodge currency's symbol on its own, e.g. "₹" (for a box with the symbol in front).
+export function currencySymbol(): string {
+  const parts = new Intl.NumberFormat("en-IN", { style: "currency", currency }).formatToParts(0);
+  return parts.find((p) => p.type === "currency")?.value ?? currency;
+}

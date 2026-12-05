@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, errorText } from "../api";
-import { balanceClass, dateTime, money } from "../format";
+import { balanceClass, dateTime, dayLabel, money } from "../format";
+import { CheckIcon, ChevronRightIcon, RefreshIcon, RefundIcon, WrenchIcon } from "../icons";
 import { useSession } from "../session";
 import type { Dashboard, RoomCard } from "../types";
 import { ActionButton, ErrorBox, Loading } from "../ui";
+import { PhoneHeader } from "../PhoneHeader";
+import { useIsMobile } from "../useIsMobile";
 import { useLoad } from "../useLoad";
 
 type Filter = "all" | RoomCard["status"];
@@ -67,6 +70,7 @@ export function DashboardPage() {
   const { data, error, reload } = useLoad(() => api.get<Dashboard>("/dashboard"));
   const [filter, setFilter] = useState<Filter>("all");
   const [groupBy, setGroupByState] = useState<GroupBy>(savedGroupBy);
+  const mobile = useIsMobile();
 
   const setGroupBy = (value: GroupBy) => {
     setGroupByState(value);
@@ -79,50 +83,94 @@ export function DashboardPage() {
 
   if (!data) return error ? <ErrorBox error={error} /> : <Loading />;
   const s = data.summary;
+  const Card = mobile ? RoomRow : RoomTile;
   const shown = filter === "all" ? data.rooms : data.rooms.filter((r) => r.status === filter);
   const groups = groupRooms(shown, groupBy);
-  const pills: [Filter, string, number][] = [
-    ["all", "total rooms", s.total_rooms],
-    ["available", "available", s.available],
-    ["occupied", "occupied", s.occupied],
-    ["cleaning", "cleaning", s.cleaning],
-    ["maintenance", "maintenance", s.maintenance],
+  const chips: [Filter, string, number][] = [
+    ["all", "All", s.total_rooms],
+    ["available", "Available", s.available],
+    ["occupied", "Occupied", s.occupied],
+    ["cleaning", "Cleaning", s.cleaning],
+    ["maintenance", "Maintenance", s.maintenance],
   ];
 
+  /* ---- How this works ----
+     Rooms page (redesign, 2026-12-05), laptop layout:
+     - Heading: "Rooms", below it the number of rooms and today's date (lodge timezone). On the
+       right, the red pending-balances button (only when someone owes; opens Pending balances) and
+       Refresh.
+     - Filter chips (All / Available / Occupied / Cleaning / Maintenance, each with its count and a
+       coloured dot) show only the rooms in that status. "Group by" (None / Room type / Floor) is a
+       segmented switch, remembered on this device as before.
+     - The cards: see RoomTile below.
+     ---- end ---- */
   return (
-    <div className="stack">
-      <div className="row between">
-        <h1>Rooms</h1>
+    <div className="rooms-page">
+      {mobile && (
+        /* Phone header (mobile design, 2026-12-05): app name, title, Refresh and the user button
+           (opens the menu panel: Setup, theme, Log out), then the pending-balances card. */
+        <>
+          <PhoneHeader title="Rooms">
+            <button className="m-round" onClick={reload} aria-label="Refresh"><RefreshIcon size={18} /></button>
+          </PhoneHeader>
+          {s.pending_balances_count > 0 && (
+            <Link className="m-pending" to="/pending">
+              <span>
+                <strong>{s.pending_balances_count} pending balance{s.pending_balances_count === 1 ? "" : "s"}</strong>
+                <small>Checked-out guests who still owe</small>
+              </span>
+              <strong className="m-pending-amount">{money(s.pending_balances_total)}</strong>
+              <ChevronRightIcon size={16} />
+            </Link>
+          )}
+        </>
+      )}
+      <div className="page-head">
+        <div>
+          <h1>Rooms</h1>
+          <p className="muted">{s.total_rooms} rooms · {dayLabel()}</p>
+        </div>
         <div className="row">
-          <span className="muted">Group by:</span>
-          {GROUP_OPTIONS.map(([key, label]) => (
-            <button key={key} className={`pill ${groupBy === key ? "pill-active" : ""}`}
-                    aria-pressed={groupBy === key} onClick={() => setGroupBy(key)}>
-              {label}
-            </button>
-          ))}
-          <button className="secondary small" onClick={reload}>Refresh</button>
+          {s.pending_balances_count > 0 && (
+            <Link className="pending-btn" to="/pending">
+              {s.pending_balances_count} pending balance{s.pending_balances_count === 1 ? "" : "s"}
+              <strong>{money(s.pending_balances_total)}</strong>
+              <ChevronRightIcon size={16} />
+            </Link>
+          )}
+          <button className="secondary icon-text" onClick={reload}><RefreshIcon size={16} /> Refresh</button>
         </div>
       </div>
-      <div className="summary">
-        {pills.map(([key, label, count]) => (
-          <button key={key} className={`pill ${filter === key ? "pill-active" : ""} ${key}`}
-                  onClick={() => setFilter(key)} aria-pressed={filter === key}>
-            {count} {label}
-          </button>
-        ))}
-        {s.pending_balances_count > 0 && (
-          <Link className="pill owes" to="/pending">
-            {s.pending_balances_count} pending · {money(s.pending_balances_total)}
-          </Link>
-        )}
+
+      <div className="toolbar">
+        <div className="chips">
+          {chips.map(([key, label, count]) => (
+            <button key={key} className={`chip ${key} ${filter === key ? "on" : ""}`}
+                    onClick={() => setFilter(key)} aria-pressed={filter === key}>
+              {key !== "all" && <span className="dot" />}
+              {label} <strong>{count}</strong>
+            </button>
+          ))}
+        </div>
+        <div className="row">
+          <span className="muted">Group by</span>
+          <div className="segmented" role="group" aria-label="Group by">
+            {GROUP_OPTIONS.map(([key, label]) => (
+              <button key={key} className={groupBy === key ? "on" : ""} aria-pressed={groupBy === key}
+                      onClick={() => setGroupBy(key)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
+
       <ErrorBox error={error} />
       {groups.map((group) => (
         <section key={`${groupBy}:${group.key}`} className="room-group">
           {groupBy !== "none" && <h2 className="group-head">{group.label}</h2>}
           <div className="rooms">
-            {group.rooms.map((room) => <RoomTile key={room.room_id} room={room} onChanged={reload} />)}
+            {group.rooms.map((room) => <Card key={room.room_id} room={room} onChanged={reload} />)}
           </div>
         </section>
       ))}
@@ -132,15 +180,30 @@ export function DashboardPage() {
   );
 }
 
-// Room card (owner, 2026-11-18):
-//   top:      room number (left), status badge (right)
-//   below:    room type, full width, wraps instead of being cut off
-//   occupied: guest name + plan in the centre, check-in time (left) and balance (right) at the bottom
-//   otherwise: one full-width main button (Check in on an available room, Ready on a cleaning or
-//             blocked one), and below it one row of smaller, equal-width tinted buttons
-//             (Cleaning / Block, whichever the room isn't already)
-// An occupied card opens its stay when clicked. All cards are the same size.
-function RoomTile({ room, onChanged }: { room: RoomCard; onChanged: () => void }) {
+const STATUS_LABEL: Record<RoomCard["status"], string> = {
+  available: "Available", occupied: "Occupied", cleaning: "Cleaning", maintenance: "Maintenance",
+};
+
+/* ---- How this works ----
+   Room card (redesign, 2026-12-05). Every card is the same height.
+   - Top: the room number in a tinted box coloured by status, and the status on the right (a dot,
+     or a wrench for Maintenance). Below: the room type.
+   - Occupied: the guest's name, "plan · In <check-in time>", and at the bottom right the balance
+     with DUE (owes), CREDIT (paid in advance) or PAID. Clicking the card opens the stay.
+   - Otherwise: one full-width main button (Check in on an available room; Ready on a cleaning or
+     blocked room), and below it the other status buttons (Cleaning / Block, whichever the room
+     isn't already) sharing one row. Buttons only show with their permission. If a status change
+     fails, the error replaces that row.
+   ---- end ---- */
+/* ---- How this works ----
+   useRoomActions: what a room's buttons do, shared by the laptop card and the phone row.
+   - The main action: Check in on an available room (opens the check-in page; stay.check_in), or
+     Ready on a cleaning or blocked room (sets it available; room.status.update).
+   - setStatus changes the room's status and reloads the page; a failure is kept in `error`.
+   - balanceTag: the balance states (owner's design): guest owes = DUE; lodge owes (overpaid) =
+     ↺ REFUND; nothing owed = ✓ SETTLED.
+   ---- end ---- */
+function useRoomActions(room: RoomCard, onChanged: () => void) {
   const { can } = useSession();
   const navigate = useNavigate();
   const [error, setError] = useState<unknown>(null);
@@ -155,65 +218,140 @@ function RoomTile({ room, onChanged }: { room: RoomCard; onChanged: () => void }
     }
   };
 
-  const stay = room.stay;
   const canSetStatus = can("room.status.update");
-  const otherStatuses = (["cleaning", "maintenance"] as const).filter((s) => s !== room.status);
-  const label = (status: string) => (status === "cleaning" ? "Cleaning" : "Block");
   const primaryAction =
     room.status === "available"
       ? (can("stay.check_in") ? { text: "Check in", run: () => navigate(`/check-in/${room.room_id}`) } : null)
       : (canSetStatus ? { text: "Ready", run: () => setStatus("available") } : null);
+  const balance = room.stay ? Number(room.stay.balance) : 0;
+  const balanceTag = balance > 0 ? <>Due</>
+    : balance < 0 ? <><RefundIcon size={11} /> Refund</>
+    : <><CheckIcon size={11} /> Settled</>;
+  const openStay = room.stay ? () => navigate(`/stays/${room.stay!.stay_id}`) : undefined;
+  return { error, setStatus, canSetStatus, primaryAction, balance, balanceTag, openStay };
+}
+
+function RoomTile({ room, onChanged }: { room: RoomCard; onChanged: () => void }) {
+  const { error, setStatus, canSetStatus, primaryAction, balance, balanceTag, openStay } = useRoomActions(room, onChanged);
+  const stay = room.stay;
+  const otherStatuses = (["cleaning", "maintenance"] as const).filter((s) => s !== room.status);
+  const label = (status: string) => (status === "cleaning" ? "Cleaning" : "Block");
 
   return (
-    <div className={`room ${stay ? "clickable" : ""}`}
-         onClick={stay ? () => navigate(`/stays/${stay.stay_id}`) : undefined}
+    <div className={`room-card ${room.status} ${stay ? "clickable" : ""}`}
+         onClick={openStay}
          role={stay ? "link" : undefined}
          title={stay ? `Open ${stay.guest_name}'s stay` : undefined}>
-      <div className="room-top">
-        <span className="number">{room.room_number}</span>
-        <span className={`badge ${room.status}`}>{room.status}</span>
+      <div className="rc-top">
+        <span className="rc-num">{room.room_number}</span>
+        <span className="rc-status">
+          {room.status === "maintenance" ? <WrenchIcon size={12} /> : <span className="dot" />}
+          {STATUS_LABEL[room.status]}
+        </span>
       </div>
-      {/* Not truncated: it wraps onto a second line if it is long. */}
-      <span className="room-type muted">{room.room_type_name}</span>
+      <span className="rc-type">{room.room_type_name}</span>
 
-      <div className="room-body">
-        {stay ? (
-          <>
-            <div className="room-guest">
-              <strong className="guest" title={stay.guest_name}>{stay.guest_name}</strong>
-              <span className="muted ellipsis" title={stay.stay_plan_name}>{stay.stay_plan_name}</span>
+      {stay ? (
+        <div className="rc-stay">
+          <strong className="rc-guest" title={stay.guest_name}>{stay.guest_name}</strong>
+          <span className="rc-meta ellipsis" title={`${stay.stay_plan_name} · checked in ${dateTime(stay.actual_check_in_at)}`}>
+            {stay.stay_plan_name} · In {dateTime(stay.actual_check_in_at)}
+          </span>
+          <div className={`rc-balance ${balanceClass(stay.balance)}`}>
+            <strong>{money(Math.abs(balance))}</strong>
+            <span>{balanceTag}</span>
+          </div>
+        </div>
+      ) : (
+        <div className="rc-actions">
+          {primaryAction && (
+            <ActionButton className="rc-primary" onClick={primaryAction.run}>{primaryAction.text}</ActionButton>
+          )}
+          {error ? (
+            <span className="card-error" title={errorText(error)}>{errorText(error)}</span>
+          ) : (
+            canSetStatus && (
+              <div className="rc-secondary">
+                {otherStatuses.map((status) => (
+                  <ActionButton key={status} onClick={() => setStatus(status)}>{label(status)}</ActionButton>
+                ))}
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---- How this works ----
+   RoomRow: one room on a phone (mobile design, 2026-12-05). A full-width row:
+   - left: the room number in a box tinted by status;
+   - middle: the room type (or, when occupied, the guest's name), and below it the status with its
+     dot (a wrench for Maintenance); occupied rooms add the plan and "In <check-in time>";
+   - right: the main button (Check in / Ready) and a "⋯" button, or for an occupied room the balance
+     with DUE / ↺ REFUND / ✓ SETTLED. Tapping an occupied row opens the stay.
+   - "⋯" (owner, 2026-12-05) opens a sheet from the bottom with the room's actions: the main one
+     (Check in / Ready), Mark cleaning and Block room (whichever the room isn't already), and Cancel.
+     It only shows for users who may change a room's status (room.status.update).
+   ---- end ---- */
+function RoomRow({ room, onChanged }: { room: RoomCard; onChanged: () => void }) {
+  const { error, setStatus, canSetStatus, primaryAction, balance, balanceTag, openStay } = useRoomActions(room, onChanged);
+  const stay = room.stay;
+  const [sheet, setSheet] = useState(false);
+  const others: ["cleaning" | "maintenance", string][] = ([["cleaning", "Mark cleaning"], ["maintenance", "Block room"]] as const)
+    .filter(([status]) => status !== room.status) as ["cleaning" | "maintenance", string][];
+  return (
+    <div className={`room-row ${room.status} ${stay ? "clickable" : ""}`} onClick={openStay}
+         role={stay ? "link" : undefined}>
+      <span className="rr-num">{room.room_number}</span>
+      <div className="rr-main">
+        <strong className="rr-title">{stay ? stay.guest_name : room.room_type_name}</strong>
+        <span className="rr-status">
+          {room.status === "maintenance" ? <WrenchIcon size={11} /> : <span className="dot" />}
+          {STATUS_LABEL[room.status]}
+          {stay && <span className="rr-plan"> · {stay.stay_plan_name}</span>}
+        </span>
+        {stay && <span className="rr-meta">In {dateTime(stay.actual_check_in_at)}</span>}
+        {error ? <span className="card-error">{errorText(error)}</span> : null}
+      </div>
+      {stay ? (
+        <div className={`rr-balance ${balanceClass(stay.balance)}`}>
+          <strong>{money(Math.abs(balance))}</strong>
+          <span>{balanceTag}</span>
+        </div>
+      ) : (
+        <div className="rr-buttons">
+          {primaryAction && (
+            <ActionButton className="rr-action" onClick={(e) => { e.stopPropagation(); primaryAction.run(); }}>
+              {primaryAction.text}
+            </ActionButton>
+          )}
+          {canSetStatus && (
+            <button type="button" className="rr-more" aria-label={`More actions for room ${room.room_number}`}
+                    onClick={(e) => { e.stopPropagation(); setSheet(true); }}>⋯</button>
+          )}
+        </div>
+      )}
+      {sheet && (
+        <div className="sheet-backdrop" onClick={(e) => { e.stopPropagation(); setSheet(false); }}>
+          <div className="sheet" role="dialog" aria-label={`Room ${room.room_number}`} onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-title">
+              <strong>Room {room.room_number} · {room.room_type_name}</strong>
+              <span className="muted">{STATUS_LABEL[room.status]}</span>
             </div>
-            <div className="room-bottom">
-              <span className="muted ellipsis" title={`Checked in ${dateTime(stay.actual_check_in_at)}`}>
-                {dateTime(stay.actual_check_in_at)}
-              </span>
-              <span className={balanceClass(stay.balance)} title="Balance">{money(stay.balance)}</span>
-            </div>
-          </>
-        ) : (
-          <div className="room-actions">
             {primaryAction && (
-              <ActionButton className="primary room-primary" onClick={primaryAction.run}>
+              <ActionButton className="sheet-main" onClick={() => { setSheet(false); primaryAction.run(); }}>
                 {primaryAction.text}
               </ActionButton>
             )}
-            {error ? (
-              <span className="card-error" title={errorText(error)}>{errorText(error)}</span>
-            ) : (
-              canSetStatus && (
-                <div className="secondary-pair">
-                  {otherStatuses.map((status) => (
-                    <ActionButton key={status} onClick={() => setStatus(status)}
-                                  className={`secondary-btn ${status === "cleaning" ? "btn-clean" : "btn-block"}`}>
-                      {label(status)}
-                    </ActionButton>
-                  ))}
-                </div>
-              )
-            )}
+            {others.map(([status, label]) => (
+              <ActionButton key={status} onClick={() => { setSheet(false); setStatus(status); }}>{label}</ActionButton>
+            ))}
+            <button type="button" className="secondary" onClick={() => setSheet(false)}>Cancel</button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

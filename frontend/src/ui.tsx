@@ -1,7 +1,12 @@
 import { useEffect, useState, type ButtonHTMLAttributes, type FormEvent, type ReactNode } from "react";
 import { errorText } from "./api";
+import { DateField } from "./DateField";
+import { CloseIcon, MinusIcon, PlusIcon } from "./icons";
 import { useOnline } from "./online";
+import { TimeField } from "./TimeField";
+import { SheetHandle } from "./SheetHandle";
 import { useTheme } from "./theme";
+import { useIsMobile } from "./useIsMobile";
 
 // An action button: disabled while offline or while its action runs.
 export function ActionButton({ disabled, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {
@@ -14,13 +19,32 @@ export function ErrorBox({ error }: { error: unknown }) {
   return <div className="error">{errorText(error)}</div>;
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+/* ---- How this works ----
+   Modal: every pop-up dialog in the app (owner's designs, 2026-12-06).
+   - Title in bold (and an optional grey line under it, e.g. "For Sun, 6 Dec 2026"); the content
+     below; tapping outside closes it.
+   - Phone: a sheet from the bottom, only as tall as its content, with the drag handle on top
+     (drag down to close). No ✕ on a phone (owner: the dash is enough).
+   - Laptop: a card in the middle of the screen with a round ✕ button. `wide`: a wider card for
+     two-column forms (cashbook), with smaller buttons on the right.
+   - Colours for dialogs only, per theme (deep teal on light, mint on dark), like the redesigned pages.
+   ---- end ---- */
+export function Modal({ title, subtitle, wide, onClose, children }: {
+  title: string; subtitle?: ReactNode; wide?: boolean; onClose: () => void; children: ReactNode;
+}) {
+  const mobile = useIsMobile();
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <h3>{title}</h3>
-          <button className="link" onClick={onClose} aria-label="Close">✕</button>
+    <div className="modal-backdrop dlg-backdrop" onClick={onClose}>
+      <div className={`dlg ${wide ? "wide" : ""}`} role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
+        {mobile && <SheetHandle onClose={onClose} />}
+        <div className="dlg-head">
+          <div className="dlg-titles">
+            <h3>{title}</h3>
+            {subtitle && <span className="dlg-sub">{subtitle}</span>}
+          </div>
+          {!mobile && (
+            <button type="button" className="dlg-close" onClick={onClose} aria-label="Close"><CloseIcon size={16} /></button>
+          )}
         </div>
         {children}
       </div>
@@ -28,9 +52,16 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
   );
 }
 
-// A form inside a modal: runs `onSubmit`, shows its error, closes on success.
-export function FormModal({ title, submitLabel, onSubmit, onClose, children, danger }: {
+/* ---- How this works ----
+   FormModal: a form inside a Modal. The fields scroll in the middle (dlg-body); below a line, Cancel
+   and the main button (dlg-foot). The main button is teal, or red for a risky action (danger). It
+   runs `onSubmit`, shows its error above the buttons, and closes on success. A missed field shows
+   its own red message (fieldErrors.ts), not the browser's bubble.
+   ---- end ---- */
+export function FormModal({ title, subtitle, wide, submitLabel, onSubmit, onClose, children, danger }: {
   title: string;
+  subtitle?: ReactNode;
+  wide?: boolean;
   submitLabel: string;
   onSubmit: () => Promise<unknown>;
   onClose: () => void;
@@ -55,13 +86,15 @@ export function FormModal({ title, submitLabel, onSubmit, onClose, children, dan
   };
 
   return (
-    <Modal title={title} onClose={onClose}>
-      <form onSubmit={submit} className="stack">
-        {children}
-        <ErrorBox error={error} />
-        <div className="row end">
-          <button type="button" className="secondary" onClick={onClose}>Cancel</button>
-          <ActionButton type="submit" className={danger ? "danger" : "primary"} disabled={busy}>
+    <Modal title={title} subtitle={subtitle} wide={wide} onClose={onClose}>
+      <form onSubmit={submit} className="dlg-form">
+        <div className="dlg-body">
+          {children}
+          <ErrorBox error={error} />
+        </div>
+        <div className="dlg-foot">
+          <button type="button" onClick={onClose}>Cancel</button>
+          <ActionButton type="submit" className={`dlg-go ${danger ? "danger" : ""}`} disabled={busy}>
             {busy ? "Saving…" : submitLabel}
           </ActionButton>
         </div>
@@ -84,101 +117,67 @@ export function ReasonModal({ title, label, submitLabel, onSubmit, onClose, requ
     <FormModal title={title} submitLabel={submitLabel} danger onClose={onClose} onSubmit={() => onSubmit(reason.trim())}>
       <label>
         {label}
-        <textarea value={reason} onChange={(e) => setReason(e.target.value)} required={required} rows={3} autoFocus />
+        <textarea value={reason} onChange={(e) => setReason(e.target.value)} required={required} rows={3} autoFocus
+                  data-error="Enter a reason" />
       </label>
     </FormModal>
   );
 }
 
-// Date + time with AM/PM (owner, 2026-11-18). The browser's own datetime box follows the OS clock
-// format, so this builds the 12-hour picker itself. It reports "YYYY-MM-DDTHH:mm" (local, 24-hour)
-// or "" while incomplete; format.localInputToIso turns that into the exact moment the API stores.
-// dateOnly: the box starts empty and the time may be left out; then it reports just "YYYY-MM-DD"
-// and the page decides the time (expected checkout uses the check-in time, owner 2026-11-18).
-export function DateTimeInput({ onChange, required, dateOnly }: {
-  onChange: (value: string) => void; required?: boolean; dateOnly?: boolean;
-}) {
-  const today = new Date();
+// The desk's clock now, as the date and time boxes want it: ["2026-12-06", "16:15"].
+export function nowParts(): [string, string] {
+  const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
-  const todayText = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
-  const [date, setDate] = useState(dateOnly ? "" : todayText);
-  const [hour, setHour] = useState("");
-  const [minute, setMinute] = useState("");
-  const [ampm, setAmpm] = useState(today.getHours() >= 12 ? "PM" : "AM");
+  return [`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}`];
+}
 
-  // Typed hour 1-12 and minute 0-59 (owner, 2026-11-18). Blank minute means :00.
-  const h = Number(hour);
-  const m = minute === "" ? 0 : Number(minute);
-  const hourOk = hour !== "" && Number.isInteger(h) && h >= 1 && h <= 12;
-  const minuteOk = Number.isInteger(m) && m >= 0 && m <= 59;
-  const timeLeftOut = hour === "" && minute === "";
-
-  // A half-filled box must never be dropped silently: the browser blocks the form instead.
-  const timeTyped = !timeLeftOut;
-  const dateRequired = required || timeTyped;
-  const hourRequired = required || minute !== "" || (!dateOnly && date !== "");
-
+/* ---- How this works ----
+   DateTimePicker: a date box (DateField: the calendar) and the time box (TimeField), for one moment
+   such as "Left at" or a new expected checkout. dateTitle names the calendar ("Check-out Date");
+   min / max limit the days that can be picked. Reports "YYYY-MM-DDTHH:mm" (the desk's local time) once
+   both are picked, else "". format.localInputToIso turns that into the moment the API stores.
+   startNow: start on today's date and the current time (e.g. "guest left earlier").
+   ---- end ---- */
+export function DateTimePicker({ onChange, required, startNow, dateTitle, min, max }: {
+  onChange: (value: string) => void; required?: boolean; startNow?: boolean;
+  dateTitle: string; min?: string; max?: string;
+}) {
+  const [date, setDate] = useState(() => (startNow ? nowParts()[0] : ""));
+  const [time, setTime] = useState(() => (startNow ? nowParts()[1] : ""));
   useEffect(() => {
-    if (dateOnly && date && timeLeftOut) {
-      onChange(date);
-      return;
-    }
-    if (!date || !hourOk || !minuteOk) {
-      onChange("");
-      return;
-    }
-    const h24 = (h % 12) + (ampm === "PM" ? 12 : 0); // 12 AM -> 00, 12 PM -> 12
-    onChange(`${date}T${pad(h24)}:${pad(m)}`);
+    onChange(date && time ? `${date}T${time}` : "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [date, hour, minute, ampm]);
-
+  }, [date, time]);
   return (
-    <div className="row">
-      <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required={dateRequired} />
-      <input type="number" inputMode="numeric" min={1} max={12} step={1} placeholder="hh" style={{ width: 70 }}
-             value={hour} onChange={(e) => setHour(e.target.value)} required={hourRequired} aria-label="Hour (1-12)" />
-      <span>:</span>
-      <input type="number" inputMode="numeric" min={0} max={59} step={1} placeholder="mm" style={{ width: 70 }}
-             value={minute} onChange={(e) => setMinute(e.target.value)} aria-label="Minute (0-59)" />
-      <select value={ampm} onChange={(e) => setAmpm(e.target.value)} aria-label="AM or PM">
-        <option value="AM">AM</option>
-        <option value="PM">PM</option>
-      </select>
-    </div>
+    <span className="dt-when">
+      <DateField value={date} onChange={setDate} title={dateTitle} label="Date" min={min} max={max}
+                 required={required || time !== ""} />
+      <TimeField value={time} onChange={setTime} label="Time" required={required || date !== ""} />
+    </span>
   );
 }
 
-// Time only, with the same typed hour (1-12) / minute / AM-PM boxes as DateTimeInput (owner,
-// 2026-11-28: cashbook entries take their date from the page). Reports "HH:mm" (24-hour), or ""
-// while incomplete. Blank minute means :00.
-export function TimeInput({ onChange, required }: { onChange: (value: string) => void; required?: boolean }) {
-  const [hour, setHour] = useState("");
-  const [minute, setMinute] = useState("");
-  const [ampm, setAmpm] = useState(new Date().getHours() >= 12 ? "PM" : "AM");
-  const pad = (n: number) => String(n).padStart(2, "0");
-
-  const h = Number(hour);
-  const m = minute === "" ? 0 : Number(minute);
-  const ok = hour !== "" && Number.isInteger(h) && h >= 1 && h <= 12 && Number.isInteger(m) && m >= 0 && m <= 59;
-
-  useEffect(() => {
-    onChange(ok ? `${pad((h % 12) + (ampm === "PM" ? 12 : 0))}:${pad(m)}` : "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hour, minute, ampm]);
-
+/* ---- How this works ----
+   Stepper: − number + in one box (owner's design, 2026-12-06: stay plan Period / Grace). The middle
+   number can also be typed. − and + move by `step` and stop at min / max.
+   ---- end ---- */
+export function Stepper({ value, onChange, min, max, step = 1, label, disabled }: {
+  value: string; onChange: (value: string) => void; min: number; max: number; step?: number;
+  label: string; disabled?: boolean;
+}) {
+  const n = Number(value) || 0;
+  const set = (next: number) => onChange(String(Math.min(max, Math.max(min, next))));
   return (
-    <div className="row">
-      <input type="number" inputMode="numeric" min={1} max={12} step={1} placeholder="hh" style={{ width: 70 }}
-             value={hour} onChange={(e) => setHour(e.target.value)} required={required || minute !== ""}
-             aria-label="Hour (1-12)" />
-      <span>:</span>
-      <input type="number" inputMode="numeric" min={0} max={59} step={1} placeholder="mm" style={{ width: 70 }}
-             value={minute} onChange={(e) => setMinute(e.target.value)} aria-label="Minute (0-59)" />
-      <select value={ampm} onChange={(e) => setAmpm(e.target.value)} aria-label="AM or PM">
-        <option value="AM">AM</option>
-        <option value="PM">PM</option>
-      </select>
-    </div>
+    <span className="stepper">
+      <button type="button" aria-label={`Less ${label}`} disabled={disabled || n <= min} onClick={() => set(n - step)}>
+        <MinusIcon size={18} />
+      </button>
+      <input type="number" inputMode="numeric" min={min} max={max} value={value} aria-label={label}
+             onChange={(e) => onChange(e.target.value)} required disabled={disabled} data-error="Enter a number" />
+      <button type="button" aria-label={`More ${label}`} disabled={disabled || n >= max} onClick={() => set(n + step)}>
+        <PlusIcon size={18} />
+      </button>
+    </span>
   );
 }
 

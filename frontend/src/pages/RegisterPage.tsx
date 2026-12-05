@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
+import { DateSheet } from "../DateField";
 import { dateShort, dateTime, longDate, money, shiftDate, timeShort, todayInLodge } from "../format";
+import {
+  CheckIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, PrinterIcon, RefundIcon, SearchIcon,
+} from "../icons";
+import { PhoneHeader } from "../PhoneHeader";
 import { useSession } from "../session";
+import { useIsMobile } from "../useIsMobile";
 import type { RegisterRow } from "../types";
 import { ActionButton, ErrorBox, Loading } from "../ui";
 
@@ -25,7 +31,6 @@ import { ActionButton, ErrorBox, Loading } from "../ui";
    ---- end ---- */
 
 const PAGE = 50;
-const oneLine = { whiteSpace: "nowrap" } as const;
 
 function monthOf(day: string): { date_from: string; date_to: string } {
   const [y, m] = day.split("-").map(Number);
@@ -43,6 +48,8 @@ export function RegisterPage() {
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [picking, setPicking] = useState(false); // the calendar (DateSheet) behind the day button
+  const mobile = useIsMobile();
 
   useEffect(() => {
     const timer = setTimeout(() => setQ(typed.trim()), 300);
@@ -81,35 +88,156 @@ export function RegisterPage() {
     }
   };
 
-  return (
-    <div className="stack register-page">
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <h1>Guest register</h1>
-        <div className="row no-print">
-          <button className="secondary" onClick={() => window.print()}>Print</button>
+  /* ---- How this works ----
+     Screen layout (redesign, 2026-12-05); same data, search, paging, print and export as above.
+     - Heading with "<day> · N check-ins" (or the search and its result count), Print and
+       Export CSV (month) with icons on the right.
+     - One row: the search box (wide, with an icon) and the day picker ‹ [day] › Today. While
+       searching, the day picker is hidden (a search covers all dates).
+     - Guest column: the name (teal, opens the stay), then only the details the guest has (phone,
+       email, address); missing ones are left out instead of showing "—".
+     - Balance: DUE while staying, PENDING (red) after checkout, ↺ REFUND (teal) if the guest
+       overpaid, ✓ SETTLED when nothing is owed.
+     ---- end ---- */
+  const count = rows ? `${rows.length}${more ? "+" : ""}` : "…";
+
+  /* ---- How this works ----
+     Phone layout (mobile design, 2026-12-05); same search, day, paging, print and export.
+     - The phone header ("Guests") with round Print and Export CSV (month; register.export) buttons
+       next to the user button; the search box; the day picker (hidden while searching).
+     - "GUEST REGISTER" with the number of check-ins (or results), then one card per stay: the room
+       number in a box (lavender while staying, red when they left owing, grey otherwise), the name
+       (opens the stay), phone · guests, the balance with its tag; below a line a 3 x 2 grid: In,
+       Checkout (or "Exp." expected), Plan (rate · periods charged), Charged, Paid, Bill no.
+     - The printed Lodger's Register is the same as on the laptop.
+     ---- end ---- */
+  if (mobile) {
+    return (
+      <div className="register-page rg-page rg-mobile">
+        <PhoneHeader title="Guests">
+          <button className="m-round no-print" onClick={() => window.print()} aria-label="Print"><PrinterIcon size={18} /></button>
           {can("register.export") && (
-            <ActionButton className="secondary" onClick={exportCsv}
-                          title={`All arrivals in ${longDate(date).slice(-8)}`}>Export CSV (month)</ActionButton>
+            <ActionButton className="m-round no-print" onClick={exportCsv} aria-label="Export CSV (month)"
+                          title={`Export CSV: all arrivals in ${longDate(date).slice(-8)}`}>
+              <DownloadIcon size={18} />
+            </ActionButton>
+          )}
+        </PhoneHeader>
+        <label className="rg-search no-print">
+          <SearchIcon size={16} />
+          <input value={typed} onChange={(e) => setTyped(e.target.value)}
+                 placeholder="Search name, phone or room (all dates)" maxLength={100} aria-label="Search" />
+        </label>
+        {!q && (
+          <div className="rg-days no-print">
+            <button className="rg-square" onClick={() => setDate(shiftDate(date, -1))} aria-label="Previous day">
+              <ChevronLeftIcon size={16} />
+            </button>
+            <button className="rg-date" onClick={() => setPicking(true)} aria-label="Pick a date">
+              {dayName(date)}
+            </button>
+            {picking && (
+              <DateSheet title="Pick a day" value={date} max={today} today={today} onClose={() => setPicking(false)}
+                         onDone={(d) => { setDate(d); setPicking(false); }} />
+            )}
+            <button className="rg-square" onClick={() => setDate(shiftDate(date, 1))} aria-label="Next day"
+                    disabled={date >= today}>
+              <ChevronRightIcon size={16} />
+            </button>
+            <button className="rg-today" onClick={() => setDate(today)}>Today</button>
+          </div>
+        )}
+        <ErrorBox error={error} />
+        {rows && rows.length > 0 && <PrintedRegister rows={rows} title={q ? `Search: ${q}` : longDate(date)} />}
+        <div className="rgm-head no-print">
+          <span>Guest register</span>
+          <span>{q ? `${count} result${rows?.length === 1 ? "" : "s"}` : `${count} check-in${rows?.length === 1 ? "" : "s"}`}</span>
+        </div>
+        {!rows ? <Loading /> : rows.length === 0 ? (
+          <p className="muted">{q ? "No stays match." : "No check-ins on this day."}</p>
+        ) : rows.map((r) => {
+          const tag = balanceTag(r);
+          const box = r.status === "active" ? "staying" : tag.key === "pending" ? "pending" : "left";
+          return (
+            <div key={r.stay_id} className="rgm-card no-print">
+              <div className="rgm-top">
+                <span className={`rgm-room ${box}`}>{r.room_number}</span>
+                <span className="rgm-who">
+                  <Link className="rg-guest" to={`/stays/${r.stay_id}`}>{r.guest_name}</Link>
+                  <span className="rg-small">{r.guest_phone} · {r.occupancy} guest{r.occupancy === 1 ? "" : "s"}</span>
+                </span>
+                <span className={`rg-balance ${tag.key}`}>
+                  <strong>{money(Math.abs(Number(r.balance)))}</strong>
+                  <span>{tag.label}</span>
+                </span>
+              </div>
+              <div className="rgm-grid">
+                <span><small>In</small><strong>{dateTime(r.check_in_at)}</strong></span>
+                <span><small>Checkout</small><strong>
+                  {r.checkout_at ? dateTime(r.checkout_at) : r.expected_checkout_at ? `Exp. ${dateTime(r.expected_checkout_at)}` : "—"}
+                </strong></span>
+                <span><small>Plan</small><strong>{r.plan_name} {money(r.rate)} · {r.room_periods} charged</strong></span>
+                <span><small>Charged</small><strong>{money(r.charged)}</strong></span>
+                <span><small>Paid</small><strong>{money(r.paid)}</strong></span>
+                <span><small>Bill no.</small><strong>{r.bill_number ?? "—"}</strong></span>
+              </div>
+            </div>
+          );
+        })}
+        {more && (
+          <div className="row no-print">
+            <button className="rg-btn" disabled={busy} onClick={() => load(rows?.length ?? 0)}>Load more</button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="register-page rg-page">
+      <div className="rg-head">
+        <div>
+          <h1>Guest register</h1>
+          <p className="muted">
+            {q ? `Search “${q}” · ${count} result${rows?.length === 1 ? "" : "s"}`
+               : `${dayName(date)} · ${count} check-in${rows?.length === 1 ? "" : "s"}`}
+          </p>
+        </div>
+        <div className="row no-print">
+          <button className="rg-btn" onClick={() => window.print()}><PrinterIcon size={16} /> Print</button>
+          {can("register.export") && (
+            <ActionButton className="rg-btn" onClick={exportCsv} title={`All arrivals in ${longDate(date).slice(-8)}`}>
+              <DownloadIcon size={16} /> Export CSV (month)
+            </ActionButton>
           )}
         </div>
       </div>
 
-      <input className="no-print" value={typed} onChange={(e) => setTyped(e.target.value)}
-             placeholder="Search name, phone or room (all dates)" maxLength={100} aria-label="Search" />
-
-      {q ? (
-        <p className="muted">Searching all dates for “{q}”.</p>
-      ) : (
-        <div className="row">
-          <button className="secondary no-print" onClick={() => setDate(shiftDate(date, -1))} aria-label="Previous day">◀</button>
-          <input className="no-print" type="date" value={date} max={today}
-                 onChange={(e) => e.target.value && e.target.value <= today && setDate(e.target.value)} />
-          <button className="secondary no-print" onClick={() => setDate(shiftDate(date, 1))} aria-label="Next day"
-                  disabled={date >= today}>▶</button>
-          <button className="secondary no-print" onClick={() => setDate(today)}>Today</button>
-          <strong>{longDate(date)}</strong>
-        </div>
-      )}
+      <div className="rg-bar no-print">
+        <label className="rg-search">
+          <SearchIcon size={16} />
+          <input value={typed} onChange={(e) => setTyped(e.target.value)}
+                 placeholder="Search name, phone or room (all dates)" maxLength={100} aria-label="Search" />
+        </label>
+        {!q && (
+          <div className="rg-days">
+            <button className="rg-square" onClick={() => setDate(shiftDate(date, -1))} aria-label="Previous day">
+              <ChevronLeftIcon size={16} />
+            </button>
+            <button className="rg-date" onClick={() => setPicking(true)} aria-label="Pick a date">
+              {dayName(date)}
+            </button>
+            {picking && (
+              <DateSheet title="Pick a day" value={date} max={today} today={today} onClose={() => setPicking(false)}
+                         onDone={(d) => { setDate(d); setPicking(false); }} />
+            )}
+            <button className="rg-square" onClick={() => setDate(shiftDate(date, 1))} aria-label="Next day"
+                    disabled={date >= today}>
+              <ChevronRightIcon size={16} />
+            </button>
+            <button className="rg-today" onClick={() => setDate(today)}>Today</button>
+          </div>
+        )}
+      </div>
       <ErrorBox error={error} />
 
       {rows && rows.length > 0 && <PrintedRegister rows={rows} title={q ? `Search: ${q}` : longDate(date)} />}
@@ -117,7 +245,7 @@ export function RegisterPage() {
       {!rows ? <Loading /> : rows.length === 0 ? (
         <p className="muted">{q ? "No stays match." : "No check-ins on this day."}</p>
       ) : (
-        <div className="table-wrap no-print">
+        <div className="table-wrap no-print rg-table">
           <table>
             <thead>
               <tr>
@@ -127,42 +255,65 @@ export function RegisterPage() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.stay_id}>
-                  <td>{r.bill_number ?? "—"}</td>
-                  <td>{r.room_number}</td>
-                  <td>
-                    <div><Link to={`/stays/${r.stay_id}`}>{r.guest_name}</Link></div>
-                    <div className="muted">{r.guest_phone}</div>
-                    <div className="muted">{r.guest_email ?? "—"}</div>
-                    <div className="muted">{r.guest_address ?? "—"}</div>
-                  </td>
-                  <td className="num">{r.occupancy}</td>
-                  <td>
-                    <div style={oneLine}>{r.plan_name} · {money(r.rate)}</div>
-                    <div className="muted">{r.room_periods} charged</div>
-                  </td>
-                  <td style={oneLine}>{dateTime(r.check_in_at)}</td>
-                  <td style={oneLine}>
-                    {r.checkout_at ? dateTime(r.checkout_at) : r.expected_checkout_at
-                      ? <span className="muted">expected {dateTime(r.expected_checkout_at)}</span> : "—"}
-                  </td>
-                  <td className="num">{money(r.charged)}</td>
-                  <td className="num">{money(r.paid)}</td>
-                  <td className={`num ${Number(r.balance) > 0 ? "owes" : ""}`}>{money(r.balance)}</td>
-                </tr>
-              ))}
+              {rows.map((r) => {
+                const tag = balanceTag(r);
+                return (
+                  <tr key={r.stay_id}>
+                    <td className="muted">{r.bill_number ?? "—"}</td>
+                    <td><strong>{r.room_number}</strong></td>
+                    <td>
+                      <Link className="rg-guest" to={`/stays/${r.stay_id}`}>{r.guest_name}</Link>
+                      <div className="rg-small">{r.guest_phone}</div>
+                      {r.guest_email && <div className="rg-small">{r.guest_email}</div>}
+                      {r.guest_address && <div className="rg-small">{r.guest_address}</div>}
+                    </td>
+                    <td className="num">{r.occupancy}</td>
+                    <td>
+                      <strong>{r.plan_name} · {money(r.rate)}</strong>
+                      <div className="rg-small">{r.room_periods} charged</div>
+                    </td>
+                    <td>{dateTime(r.check_in_at)}</td>
+                    <td>
+                      {r.checkout_at ? dateTime(r.checkout_at) : r.expected_checkout_at
+                        ? <span className="muted">expected {dateTime(r.expected_checkout_at)}</span> : "—"}
+                    </td>
+                    <td className="num">{money(r.charged)}</td>
+                    <td className="num">{money(r.paid)}</td>
+                    <td className={`num rg-balance ${tag.key}`}>
+                      <strong>{money(Math.abs(Number(r.balance)))}</strong>
+                      <span>{tag.label}</span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
       {more && (
         <div className="row no-print">
-          <button className="secondary" disabled={busy} onClick={() => load(rows?.length ?? 0)}>Load more</button>
+          <button className="rg-btn" disabled={busy} onClick={() => load(rows?.length ?? 0)}>Load more</button>
         </div>
       )}
     </div>
   );
+}
+
+// "Wed, 2 Dec 2026" for a YYYY-MM-DD day (read as a calendar date, no timezone shift).
+function dayName(day: string): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC", weekday: "short", day: "numeric", month: "short", year: "numeric",
+  }).formatToParts(new Date(`${day}T00:00:00Z`));
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("weekday")}, ${part("day")} ${part("month")} ${part("year")}`;
+}
+
+// The balance states (owner's design, 2026-12-05).
+function balanceTag(r: RegisterRow) {
+  const b = Number(r.balance);
+  if (b > 0) return r.checkout_at ? { key: "pending", label: <>Pending</> } : { key: "due", label: <>Due</> };
+  if (b < 0) return { key: "refund", label: <><RefundIcon size={10} /> Refund</> };
+  return { key: "settled", label: <><CheckIcon size={10} /> Settled</> };
 }
 
 // The paper "Lodger's Register" layout (owner, 2026-11-28, from the lodge's own book). Only printed:

@@ -1,10 +1,17 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
-import { dateTime, localInputToIso, money } from "../format";
+import { currencySymbol, dateTime, localInputToIso, money } from "../format";
+import {
+  CheckIcon, ChevronLeftIcon, ChevronRightIcon, MinusIcon, PhoneIcon, PlusIcon,
+  SearchIcon, UserPlusIcon,
+} from "../icons";
 import { useSession } from "../session";
 import type { Guest, Offer, Room, RoomType, Stay } from "../types";
-import { ActionButton, ConfirmModal, DateTimeInput, ErrorBox, Loading } from "../ui";
+import { DateField } from "../DateField";
+import { ActionButton, ConfirmModal, ErrorBox, Loading, nowParts } from "../ui";
+import { TimeField } from "../TimeField";
+import { useIsMobile } from "../useIsMobile";
 import { useLoad } from "../useLoad";
 
 // Expected checkout as the API wants it. A date with no time gets the check-in time of day
@@ -18,10 +25,32 @@ function expectedCheckoutIso(expected: string, arrivedLocal: string): string | n
   return moment.toISOString();
 }
 
+/* ---- How this works ----
+   Check-in page (redesign from the owner's images, 2026-12-06). Same request as before
+   (POST /stays); only the layout changed.
+   - Laptop: the form on the left in cards (Guests and plan, Guest, Price, Times) and a Summary
+     card on the right (room, guests, plan, price) holding "Check in · price" and Cancel. The
+     summary stays in view while the form scrolls.
+   - Phone: shorter on purpose (owner: "don't let the user scroll much"): the two plans sit side by
+     side, the price box is inside the "Guests and plan" card and each date/time pair shares a row. A bar fixed at the bottom shows "plan · guests  price" with
+     Cancel and Check in.
+   - Number of guests: − / + (1 up to the room type's capacity). Changing it reloads the plans this
+     room offers at that number of guests (DL-R17); the chosen plan is kept if still offered.
+   - Guest details (owner's design, 2026-12-06): type the phone and tap Find. Returning guests show
+     as cards (initial, name, first seen, phone); one match is picked straight away, several wait
+     for a tap. A picked guest's saved details fill the name, email and address boxes and lock. "Register a new
+     guest instead" clears them for typing. No match: type the new guest's details.
+   - Price: empty means the listed price. Only users with stay.override_rate can type another; a
+     lower price shows the discount and an optional reason; over 50% off asks to confirm first.
+   - Times: "arrived earlier" shows the arrival date and time (starting at now); going back further
+     than the lodge's window needs a reason. Expected checkout: a date, and a time or "Same as
+     check-in".
+   ---- end ---- */
 export function CheckInPage() {
   const { roomId } = useParams();
   const navigate = useNavigate();
   const { can, settings } = useSession();
+  const mobile = useIsMobile();
 
   const { data: room, error: roomError } = useLoad(() => api.get<Room>(`/rooms/${roomId}`), [roomId]);
   const { data: types } = useLoad(() => api.get<RoomType[]>("/room-types"));
@@ -41,9 +70,11 @@ export function CheckInPage() {
   const [price, setPrice] = useState("");
   const [rateReason, setRateReason] = useState("");
   const [backdate, setBackdate] = useState(false);
-  const [checkInLocal, setCheckInLocal] = useState("");
+  const [arrivedDate, setArrivedDate] = useState("");
+  const [arrivedTime, setArrivedTime] = useState("");
   const [backdateReason, setBackdateReason] = useState("");
-  const [expectedLocal, setExpectedLocal] = useState("");
+  const [expectedDate, setExpectedDate] = useState("");
+  const [expectedTime, setExpectedTime] = useState("");
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -62,12 +93,25 @@ export function CheckInPage() {
   const listed = offer ? Number(offer.listed_price) : 0;
   const agreed = price === "" ? listed : Number(price);
   const discount = listed > 0 && agreed < listed ? ((listed - agreed) / listed) * 100 : 0;
+  const per = (o: Offer | null) => (o?.period_hours === 24 ? "day" : `${o?.period_hours ?? 0}h`);
+
+  const checkInLocal = backdate && arrivedDate && arrivedTime ? `${arrivedDate}T${arrivedTime}` : "";
+  const expectedLocal = expectedDate ? (expectedTime ? `${expectedDate}T${expectedTime}` : expectedDate) : "";
 
   const backdateMinutes = useMemo(() => {
-    if (!backdate || !checkInLocal) return 0;
+    if (!checkInLocal) return 0;
     return (Date.now() - new Date(checkInLocal).getTime()) / 60000;
-  }, [backdate, checkInLocal]);
+  }, [checkInLocal]);
   const beyondWindow = backdateMinutes > (settings?.max_backdate_minutes ?? 120);
+
+  const toggleBackdate = (on: boolean) => {
+    setBackdate(on);
+    if (on && !arrivedDate) {
+      const [d, t] = nowParts();
+      setArrivedDate(d);
+      setArrivedTime(t);
+    }
+  };
 
   // Returning guest: fill their saved details and show them (owner, 2026-11-18).
   // "New guest": clear the fields for typing.
@@ -83,7 +127,7 @@ export function CheckInPage() {
     try {
       const found = await api.get<Guest[]>("/guests", { phone });
       setMatches(found);
-      pickGuest(null);
+      pickGuest(found.length === 1 ? found[0] : null); // one match: pick it (the owner's design)
     } catch (err) {
       setError(err);
     }
@@ -107,9 +151,9 @@ export function CheckInPage() {
       const body: Record<string, unknown> = {
         room_id: Number(roomId), stay_plan_id: planId, occupancy,
         agreed_price: price === "" ? null : price, rate_reason: rateReason || null,
-        check_in_at: backdate && checkInLocal ? localInputToIso(checkInLocal) : null,
+        check_in_at: checkInLocal ? localInputToIso(checkInLocal) : null,
         backdate_reason: backdateReason || null,
-        expected_checkout_at: expectedCheckoutIso(expectedLocal, backdate ? checkInLocal : ""),
+        expected_checkout_at: expectedCheckoutIso(expectedLocal, checkInLocal),
       };
       if (guestId) body.guest_id = guestId;
       else body.guest = { full_name: fullName, phone, email: email || null, address: address || null };
@@ -124,128 +168,234 @@ export function CheckInPage() {
 
   if (!room) return roomError ? <ErrorBox error={roomError} /> : <Loading />;
 
+  const optional = <span className="ci-optional">(optional)</span>;
+  const checkInLabel = busy ? "Checking in…" : `Check in · ${money(agreed)}`;
+
+  const plans = offers.length === 0 ? (
+    <p className="error">This room has no price for {occupancy} guest(s).</p>
+  ) : (
+    <div className="ci-plans">
+      {offers.map((o) => {
+        const on = o.stay_plan_id === planId;
+        return (
+          <button type="button" key={o.stay_plan_id} className={`ci-plan ${on ? "on" : ""}`} aria-pressed={on}
+                  onClick={() => setPlanId(o.stay_plan_id)}>
+            <span className="ci-plan-mark">{on && <CheckIcon size={13} />}</span>
+            <strong>{o.name}</strong>
+            <span className="ci-plan-price"><b>{money(o.listed_price)}</b> / {per(o)}</span>
+            <span className="ci-plan-grace">grace {o.grace_minutes} min</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const priceBox = (
+    <>
+      <label>Price per {per(offer)}
+        <span className="ci-prefix">
+          <span>{currencySymbol()}</span>
+          <input type="number" min="0.01" step="0.01" max={listed || undefined} value={price} inputMode="decimal"
+                 onChange={(e) => setPrice(e.target.value)} placeholder={offer?.listed_price ?? ""}
+                 disabled={!can("stay.override_rate")} />
+        </span>
+      </label>
+      <span className="ci-help">
+        {can("stay.override_rate")
+          ? `Listed ${money(listed)}. Change it only for a bargained rate.`
+          : `Listed ${money(listed)}. Only a manager can change it.`}
+      </span>
+      {discount > 0 && (
+        <div className="ci-discount">
+          <span className="notice">Discount {discount.toFixed(2)}%</span>
+          <label><span>Reason for discount {optional}</span>
+            <input value={rateReason} onChange={(e) => setRateReason(e.target.value)} placeholder="e.g. regular guest" />
+          </label>
+        </div>
+      )}
+    </>
+  );
+
+  const summaryRows: [string, ReactNode][] = [
+    ["Room", `${room.room_number} · ${room.room_type_name}`],
+    ["Guests", occupancy],
+    ["Plan", offer ? `${offer.name} · grace ${offer.grace_minutes} min` : "—"],
+    ["Price", offer ? `${money(agreed)} / ${per(offer)}` : "—"],
+  ];
+  if (discount > 0) summaryRows.push(["Discount", `${discount.toFixed(2)}%`]);
+
   return (
-    <form className="stack" onSubmit={submit}>
-      <h1>Check in · Room {room.room_number}</h1>
-      <p className="muted">{room.room_type_name} · up to {capacity} guest(s)</p>
+    <form className={`checkin-page ${mobile ? "ci-mobile" : ""}`} onSubmit={submit}>
+      <div className="ci-main">
+        <Link to="/" className="back-link"><ChevronLeftIcon size={16} /> Rooms</Link>
+        <div className="ci-title">
+          <h1>Check in</h1>
+          <span className="ci-room">{mobile ? room.room_number : `Room ${room.room_number}`}</span>
+        </div>
+        <p className="muted ci-sub">{room.room_type_name} · up to {capacity} guest{capacity === 1 ? "" : "s"}</p>
 
-      <section className="card stack">
-        <h2>Guests and plan</h2>
-        <label style={{ maxWidth: 160 }}>
-          Number of guests
-          <select value={occupancy} onChange={(e) => setOccupancy(Number(e.target.value))}>
-            {Array.from({ length: capacity }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </label>
-        {offers.length === 0 ? (
-          <p className="error">This room has no price for {occupancy} guest(s).</p>
-        ) : (
-          <div className="offers">
-            {offers.map((o) => (
-              <button type="button" key={o.stay_plan_id}
-                      className={`offer ${o.stay_plan_id === planId ? "selected" : ""}`}
-                      onClick={() => setPlanId(o.stay_plan_id)}>
-                <strong>{o.name}</strong>
-                <div>{money(o.listed_price)} / {o.period_hours === 24 ? "day" : `${o.period_hours}h`}</div>
-                <div className="muted">grace {o.grace_minutes} min</div>
+        <section className="ci-card">
+          <h2>Guests and plan</h2>
+          <div className="ci-field">
+            <span className="ci-label">Number of guests</span>
+            <div className="ci-stepper">
+              <button type="button" aria-label="One guest fewer" disabled={occupancy <= 1}
+                      onClick={() => setOccupancy((n) => n - 1)}><MinusIcon size={16} /></button>
+              <strong>{occupancy}</strong>
+              <button type="button" aria-label="One guest more" disabled={occupancy >= capacity}
+                      onClick={() => setOccupancy((n) => n + 1)}><PlusIcon size={16} /></button>
+              <span className="muted">Up to {capacity} guest{capacity === 1 ? "" : "s"}</span>
+            </div>
+          </div>
+          <div className="ci-field">
+            <span className="ci-label">Plan</span>
+            {plans}
+            <span className="ci-help">Prices change with the number of guests.</span>
+          </div>
+          {mobile && <div className="ci-field">{priceBox}</div>}
+        </section>
+
+        <section className="ci-card ci-guest">
+          <div>
+            <h2>Guest details</h2>
+            <p className="ci-help ci-card-sub">Search for an existing guest or register someone new.</p>
+          </div>
+          <label>Phone number
+            <span className="ci-phone-row">
+              <span className="ci-prefix ci-icon-box">
+                <PhoneIcon size={15} />
+                <input value={phone} onChange={(e) => { setPhone(e.target.value); setMatches(null); pickGuest(null); }}
+                       required inputMode="tel" placeholder="98765 43210" data-error="Enter the guest's phone number" />
+              </span>
+              <button type="button" className="ci-find" onClick={lookUp} disabled={phone.trim().length < 7}>
+                <SearchIcon size={15} /> Find
               </button>
-            ))}
-          </div>
-        )}
-      </section>
+            </span>
+          </label>
 
-      <section className="card stack">
-        <h2>Guest</h2>
-        <div className="row">
-          <label style={{ flex: 1, minWidth: 200 }}>
-            Phone
-            <input value={phone} onChange={(e) => { setPhone(e.target.value); setMatches(null); pickGuest(null); }}
-                   required inputMode="tel" placeholder="98765 43210" />
-          </label>
-          <button type="button" className="secondary" onClick={lookUp} disabled={phone.trim().length < 7}
-                  style={{ alignSelf: "flex-end" }}>Find guest</button>
-        </div>
-        {matches && matches.length > 0 && (
-          <div className="stack">
-            <span className="muted">Returning guest? Pick them, or fill in a new guest below.</span>
-            {matches.map((g) => (
-              <label key={g.id} className="check">
-                <input type="radio" name="guest" checked={guestId === g.id} onChange={() => pickGuest(g)} />
-                {g.full_name} <span className="muted">· first seen {dateTime(g.created_at)}</span>
-              </label>
-            ))}
-            <label className="check">
-              <input type="radio" name="guest" checked={guestId === null} onChange={() => pickGuest(null)} />
-              New guest
-            </label>
-          </div>
-        )}
-        {matches && matches.length === 0 && <span className="muted">No guest with this phone yet.</span>}
-        <div className="grid2">
-          <label>Full name
-            <input value={fullName} onChange={(e) => setFullName(e.target.value)} required readOnly={guestId !== null} />
-          </label>
-          <label>Email (optional)
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} readOnly={guestId !== null} />
-          </label>
-          <label>Address (optional)
-            <input value={address} onChange={(e) => setAddress(e.target.value)} readOnly={guestId !== null} />
-          </label>
-        </div>
-      </section>
-
-      <section className="card stack">
-        <h2>Price</h2>
-        <div className="grid2">
-          <label>
-            Price per {offer?.period_hours === 24 ? "day" : "period"} (listed {money(listed)})
-            <input type="number" min="0.01" step="0.01" max={listed || undefined} value={price}
-                   onChange={(e) => setPrice(e.target.value)} placeholder={offer?.listed_price ?? ""}
-                   disabled={!can("stay.override_rate")} />
-          </label>
-          {discount > 0 && (
-            <label>Reason for discount (optional)
-              <input value={rateReason} onChange={(e) => setRateReason(e.target.value)} placeholder="e.g. regular guest" />
-            </label>
+          {matches && (
+            <div className="ci-found">
+              <div className="ci-found-head">
+                <h3>{matches.length > 0 ? "Existing guest found" : "No existing guest"}</h3>
+                {matches.length > 0 && (
+                  <span className="ci-tag">{matches.length === 1 ? "Match found" : `${matches.length} matches`}</span>
+                )}
+              </div>
+              {matches.length === 0 && <span className="ci-help">No guest with this phone yet. Fill in the new guest below.</span>}
+              {matches.map((g) => {
+                const on = guestId === g.id;
+                return (
+                  <button type="button" key={g.id} className={`ci-match ${on ? "on" : ""}`} aria-pressed={on}
+                          onClick={() => pickGuest(g)}>
+                    <span className="ci-avatar">{g.full_name.trim().charAt(0).toUpperCase()}</span>
+                    <span className="ci-match-text">
+                      <strong>{g.full_name}</strong>
+                      <span>First seen {dateTime(g.created_at)}</span>
+                    </span>
+                    <span className="ci-match-mark">{on && <CheckIcon size={13} />}</span>
+                    <span className="ci-match-phone">{g.phone}</span>
+                  </button>
+                );
+              })}
+              {matches.length > 0 && (
+                <button type="button" className={`ci-new-guest ${guestId === null ? "on" : ""}`} onClick={() => pickGuest(null)}>
+                  <UserPlusIcon size={17} />
+                  <span>Register a new guest instead</span>
+                  {guestId === null ? <CheckIcon size={16} /> : <ChevronRightIcon size={16} />}
+                </button>
+              )}
+            </div>
           )}
-        </div>
-        {discount > 0 && <span className="notice">Discount {discount.toFixed(2)}%</span>}
-      </section>
 
-      <section className="card stack">
-        <h2>Times</h2>
-        <label className="check">
-          <input type="checkbox" checked={backdate} onChange={(e) => setBackdate(e.target.checked)} />
-          The guest arrived earlier (backdate the check-in)
-        </label>
-        {backdate && (
-          <div className="grid2">
-            <label>Arrived at<DateTimeInput onChange={setCheckInLocal} required /></label>
-            {beyondWindow && (
-              <label>Reason (needed beyond {settings?.max_backdate_minutes} min)
-                <input value={backdateReason} onChange={(e) => setBackdateReason(e.target.value)} required />
-              </label>
-            )}
+          <div className="ci-guest-info">
+            <label>Full name
+              <input value={fullName} onChange={(e) => setFullName(e.target.value)} required readOnly={guestId !== null}
+                     data-error="Enter the guest's full name" />
+            </label>
+            <label><span>Email address {optional}</span>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} readOnly={guestId !== null} />
+            </label>
+            <label><span>Address {optional}</span>
+              <input value={address} onChange={(e) => setAddress(e.target.value)} readOnly={guestId !== null} />
+            </label>
           </div>
-        )}
-        <label>
-          Expected checkout (optional; no time = same time as check-in)
-          <DateTimeInput onChange={setExpectedLocal} dateOnly />
-        </label>
-      </section>
+        </section>
 
-      <ErrorBox error={error} />
+        {!mobile && (
+          <section className="ci-card">
+            <h2>Price</h2>
+            <div className="ci-field">{priceBox}</div>
+          </section>
+        )}
+
+        <section className="ci-card">
+          <h2>Times</h2>
+          <label className="check ci-check">
+            <input type="checkbox" checked={backdate} onChange={(e) => toggleBackdate(e.target.checked)} />
+            The guest arrived earlier (backdate the check-in)
+          </label>
+          {backdate && (
+            <div className="ci-indent">
+              <div className="ci-field">
+                <span className="ci-label">Arrived at</span>
+                <div className="dt-when">
+                  <DateField value={arrivedDate} onChange={setArrivedDate} title="Arrival Date" label="Arrival date"
+                             required max={nowParts()[0]} />
+                  <TimeField value={arrivedTime} onChange={setArrivedTime} label="Arrival time" required />
+                </div>
+              </div>
+              {beyondWindow && (
+                <label>Reason (needed beyond {settings?.max_backdate_minutes} min)
+                  <input value={backdateReason} onChange={(e) => setBackdateReason(e.target.value)} required
+                         data-error="Enter why the check-in is backdated" />
+                </label>
+              )}
+            </div>
+          )}
+          <div className="ci-field">
+            <span className="ci-label">Expected checkout {optional}</span>
+            <div className="dt-when">
+              <DateField value={expectedDate} onChange={setExpectedDate} title="Expected Checkout"
+                         label="Expected checkout date" required={expectedTime !== ""}
+                         min={checkInLocal ? arrivedDate : nowParts()[0]} />
+              <TimeField value={expectedTime} onChange={setExpectedTime} placeholder="Same as check-in"
+                         label="Expected checkout time" />
+            </div>
+          </div>
+        </section>
+      </div>
+
       {confirmPrice && (
         <ConfirmModal title="Check the price" confirmLabel={`Yes, ${money(agreed)}`} danger
                       message={`${money(agreed)} is ${discount.toFixed(0)}% below the listed ${money(listed)}. Is that right?`}
                       onConfirm={checkIn} onClose={() => setConfirmPrice(false)} />
       )}
-      <div className="row end">
-        <button type="button" className="secondary" onClick={() => navigate(-1)}>Cancel</button>
-        <ActionButton type="submit" className="primary" disabled={busy || !planId}>
-          {busy ? "Checking in…" : `Check in · ${money(agreed)}`}
-        </ActionButton>
-      </div>
+
+      {mobile ? (
+        <div className="m-bottom-bar ci-bar">
+          <ErrorBox error={error} />
+          <div className="ci-bar-line">
+            <span>{offer ? `${offer.name} · ${occupancy} guest${occupancy === 1 ? "" : "s"}` : ""}</span>
+            <span>{money(agreed)}</span>
+          </div>
+          <div className="m-bar-two">
+            <button type="button" className="ci-cancel" onClick={() => navigate(-1)}>Cancel</button>
+            <ActionButton type="submit" className="ci-go" disabled={busy || !planId}>{checkInLabel}</ActionButton>
+          </div>
+        </div>
+      ) : (
+        <aside className="ci-summary">
+          <h2>Summary</h2>
+          <dl>
+            {summaryRows.map(([k, v]) => (
+              <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
+            ))}
+          </dl>
+          <ErrorBox error={error} />
+          <ActionButton type="submit" className="ci-go" disabled={busy || !planId}>{checkInLabel}</ActionButton>
+          <button type="button" className="ci-cancel" onClick={() => navigate(-1)}>Cancel</button>
+        </aside>
+      )}
     </form>
   );
 }

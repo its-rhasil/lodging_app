@@ -1,10 +1,14 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate, useParams } from "react-router";
 import { ApiError, api } from "../api";
-import { TXN_LABELS, balanceClass, dateTime, localInputToIso, money } from "../format";
+import { TXN_LABELS, dateTime, localInputToIso, money } from "../format";
+import {
+  CheckIcon, ChevronLeftIcon, ChevronRightIcon, PhoneIcon, PlusIcon, RefreshIcon, RefundIcon,
+} from "../icons";
 import { useSession } from "../session";
 import type { Guest, Offer, PaymentMethod, Room, StayDetail, StayPlan, Transaction } from "../types";
-import { ActionButton, DateTimeInput, ErrorBox, FormModal, Loading, Modal, ReasonModal } from "../ui";
+import { ActionButton, DateTimePicker, ErrorBox, FormModal, Loading, Modal, nowParts, ReasonModal } from "../ui";
+import { useIsMobile } from "../useIsMobile";
 import { useLoad } from "../useLoad";
 
 type Dialog =
@@ -14,6 +18,41 @@ type Dialog =
   | { kind: "cancel" } | { kind: "edit-guest" }
   | { kind: "waive"; txn: Transaction } | { kind: "reverse"; txn: Transaction };
 
+/* ---- How this works ----
+   folioTotals: what the guest has paid (payments minus refunds, leaving out any that were
+   reversed) and what was charged (= balance + paid, so the three figures always agree).
+   A reversal of a payment takes it back out of "paid"; a reversal of a refund puts it back.
+   ---- end ---- */
+function folioTotals(txns: Transaction[]) {
+  const byId = new Map(txns.map((t) => [t.id, t]));
+  let paid = 0;
+  let balance = 0;
+  for (const t of txns) {
+    const amount = Number(t.amount);
+    balance += t.direction === "debit" ? amount : -amount;
+    if (t.txn_type === "payment") paid += amount;
+    if (t.txn_type === "refund") paid -= amount;
+    if (t.txn_type === "reversal" && t.related_txn_id !== null) {
+      const original = byId.get(t.related_txn_id)?.txn_type;
+      if (original === "payment") paid -= amount;
+      if (original === "refund") paid += amount;
+    }
+  }
+  return { paid, charged: balance + paid };
+}
+
+/* ---- How this works ----
+   balanceState: the four balance states from the owner's design (2026-12-05):
+   guest owes during the stay = DUE; checked out and still owes = PENDING (red); the guest overpaid
+   = REFUND (the lodge owes); nothing owed = SETTLED.
+   ---- end ---- */
+function balanceState(balance: number, active: boolean) {
+  if (balance > 0 && active) return { key: "due", title: "Guest owes", tag: <>Due</> };
+  if (balance > 0) return { key: "pending", title: "Guest owes", tag: <>Pending</> };
+  if (balance < 0) return { key: "refund", title: "Lodge owes", tag: <><RefundIcon size={11} /> Refund</> };
+  return { key: "settled", title: "Settled", tag: <><CheckIcon size={11} /> Settled</> };
+}
+
 export function StayPage() {
   const { stayId } = useParams();
   const navigate = useNavigate();
@@ -21,6 +60,7 @@ export function StayPage() {
   const { data: stay, error, reload } = useLoad(() => api.get<StayDetail>(`/stays/${stayId}`), [stayId]);
   const { data: plans } = useLoad(() => api.get<StayPlan[]>("/stay-plans"));
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const mobile = useIsMobile();
 
   if (!stay) return error ? <ErrorBox error={error} /> : <Loading />;
 
@@ -33,93 +73,25 @@ export function StayPage() {
   const canPay = can("payment.record") && open && (active || balance > 0);
   const close = () => { setDialog(null); reload(); };
 
-  return (
-    <div className="stack">
-      <div className="row between">
-        <div>
-          <h1>Room {stay.room_number} · {stay.guest.full_name}</h1>
-          {can("guest.update") && (
-            <ActionButton className="link" onClick={() => setDialog({ kind: "edit-guest" })}>Edit guest</ActionButton>
-          )}
-          <span className="muted">
-            {stay.guest.phone} · {stay.stay_plan_name} · {stay.occupancy} guest(s) · in {dateTime(stay.actual_check_in_at)}
-            {stay.actual_checkout_at && ` · out ${dateTime(stay.actual_checkout_at)}`}
-          </span>
-          {active && (
-            <div>
-              <strong>Expected checkout: </strong>
-              {stay.expected_checkout_at ? dateTime(stay.expected_checkout_at) : <span className="muted">not set</span>}
-            </div>
-          )}
-        </div>
-        <div className="stack" style={{ alignItems: "flex-end", gap: 0 }}>
-          <span className="muted">{balance > 0 ? "Guest owes" : balance < 0 ? "Guest is owed" : "Balance"}</span>
-          <span className={`big-balance ${balanceClass(folio.balance)}`}>{money(Math.abs(balance))}</span>
-          <span className="muted">Folio {folio.status}{!active && ` · stay ${stay.status.replace("_", " ")}`}</span>
-        </div>
-      </div>
+  const { charged, paid } = folioTotals(folio.transactions);
+  const when = (t: Transaction) => t.period_start_at ?? t.created_at;
+  const lines = [...folio.transactions].sort((a, b) => when(b).localeCompare(when(a)) || b.id - a.id);
+  const state = balanceState(balance, active);
+  const perPeriod = stay.period_hours === 24 ? "day" : `${stay.period_hours}h`;
+  const actions: [string, ReactNode, () => void][] = [];
+  if (active && can("folio.post_charge")) actions.push(["Add charge", <PlusIcon size={16} />, () => setDialog({ kind: "charge" })]);
+  if (active && balance < 0 && can("payment.refund")) actions.push(["Refund", <RefundIcon size={16} />, () => setDialog({ kind: "refund" })]);
+  if (active && can("stay.change_room")) actions.push(["Change room", <ChevronRightIcon size={16} />, () => setDialog({ kind: "change-room" })]);
+  if (active && !isDaily && can("stay.convert_to_daily")) actions.push(["Convert to full day", <ChevronRightIcon size={16} />, () => setDialog({ kind: "convert" })]);
+  if (active && can("stay.extend")) actions.push(["Extend", <RefreshIcon size={16} />, () => setDialog({ kind: "extend" })]);
 
-      <div className="card row">
-        <span>Price {money(stay.agreed_price)} / {stay.period_hours === 24 ? "day" : `${stay.period_hours}h`}</span>
-        {Number(stay.discount_percent) > 0 && (
-          <span className="muted">listed {money(stay.listed_price)} · {stay.discount_percent}% off</span>
-        )}
-        <span className="muted">grace {stay.grace_minutes} min</span>
-        {active && can("stay.override_rate") && (
-          <ActionButton className="link" onClick={() => setDialog({ kind: "update-price" })}>Update price</ActionButton>
-        )}
-        {active && can("folio.reverse") && (
-          <ActionButton className="link" onClick={() => setDialog({ kind: "correct-price" })}>Correct price</ActionButton>
-        )}
-      </div>
+  // Who may waive / reverse which bill line (the same rules on laptop and phone).
+  const canWaive = (t: Transaction) =>
+    open && !t.is_reversed && t.waivable_amount !== null && Number(t.waivable_amount) > 0 && can("folio.waive");
+  const canReverse = (t: Transaction) => open && !t.is_reversed && t.txn_type !== "reversal" && can("folio.reverse");
 
-      <div className="row">
-        {canPay && <ActionButton className="primary" onClick={() => setDialog({ kind: "payment" })}>Take payment</ActionButton>}
-        {active && can("folio.post_charge") && <ActionButton onClick={() => setDialog({ kind: "charge" })}>Add charge</ActionButton>}
-        {active && balance < 0 && can("payment.refund") && <ActionButton onClick={() => setDialog({ kind: "refund" })}>Refund</ActionButton>}
-        {active && can("stay.change_room") && <ActionButton onClick={() => setDialog({ kind: "change-room" })}>Change room</ActionButton>}
-        {active && !isDaily && can("stay.convert_to_daily") && <ActionButton onClick={() => setDialog({ kind: "convert" })}>Convert to full day</ActionButton>}
-        {active && can("stay.extend") && <ActionButton onClick={() => setDialog({ kind: "extend" })}>Extend</ActionButton>}
-        {active && can("stay.check_out") && (
-          <ActionButton className="danger" onClick={() => setDialog({ kind: "checkout" })}>Check out</ActionButton>
-        )}
-        {active && can("stay.check_in") && (
-          <ActionButton className="secondary" onClick={() => setDialog({ kind: "cancel" })}>Cancel check-in</ActionButton>
-        )}
-      </div>
-
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr><th>When</th><th>Type</th><th>Details</th><th className="num">Amount</th><th /></tr>
-          </thead>
-          <tbody>
-            {folio.transactions.map((t) => (
-              <tr key={t.id} className={t.is_reversed ? "reversed" : ""}>
-                <td>{dateTime(t.period_start_at ?? t.created_at)}</td>
-                <td>{TXN_LABELS[t.txn_type]}</td>
-                <td>
-                  {t.description}
-                  {t.payment_method && ` · ${t.payment_method.replace("_", " ")}`}
-                  {t.reference && <span className="muted"> · {t.reference}</span>}
-                  {t.related_txn_id && <span className="muted"> · for #{t.related_txn_id}</span>}
-                  {t.reason && <div className="muted">{t.reason}</div>}
-                </td>
-                <td className="num">{t.direction === "credit" ? "−" : ""}{money(t.amount)}</td>
-                <td className="num">
-                  {open && !t.is_reversed && t.waivable_amount !== null && Number(t.waivable_amount) > 0 && can("folio.waive") && (
-                    <ActionButton className="link" onClick={() => setDialog({ kind: "waive", txn: t })}>Waive</ActionButton>
-                  )}
-                  {open && !t.is_reversed && t.txn_type !== "reversal" && can("folio.reverse") && (
-                    <ActionButton className="link" onClick={() => setDialog({ kind: "reverse", txn: t })}>Reverse</ActionButton>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
+  const dialogs = (
+    <>
       {dialog?.kind === "payment" && <PaymentDialog stayId={stay.id} owed={balance} onClose={close} />}
       {dialog?.kind === "charge" && <ChargeDialog stayId={stay.id} onClose={close} />}
       {dialog?.kind === "refund" && <RefundDialog stayId={stay.id} credit={-balance} onClose={close} />}
@@ -144,6 +116,146 @@ export function StayPage() {
                      onSubmit={(reason) => api.post(`/stays/${stay.id}/folio/transactions/${dialog.txn.id}/reverse`, { reason })} />
       )}
       {dialog?.kind === "checkout" && <CheckoutDialog stay={stay} balance={balance} onClose={close} />}
+    </>
+  );
+
+  if (mobile) {
+    return (
+      <StayPhone stay={stay} state={state} perPeriod={perPeriod} lines={lines} when={when} actions={actions}
+                 canPay={canPay} active={active} canWaive={canWaive} canReverse={canReverse}
+                 setDialog={setDialog} dialogs={dialogs} />
+    );
+  }
+
+  /* ---- How this works ----
+     Stay (folio) page (redesign, 2026-12-05). Two columns on a laptop:
+     - Left: "‹ Rooms" back link; the room number (tinted box) + guest name + Edit guest; a line with
+       the phone, plan · guests, check-in time and Expected checkout (or Checked out). Then the price
+       card (price per day/period, listed price, discount, grace; Update price / Correct price), and
+       the Folio table, latest first, with Waive / Reverse on each line where allowed.
+     - Right: the balance card (Guest owes / Lodge owes / Settled / Pending, with DUE, REFUND,
+       SETTLED or PENDING; Charged, Paid and Balance; Take payment and Check out), the card of other
+       actions (Add charge, Refund, Change room, Convert, Extend: each only when allowed), and
+       Cancel check-in.
+     - Charged and Paid are added up on this page from the bill lines (folioTotals below); Charged -
+       Paid always equals the balance from the server.
+     - Below 1000px wide the right column moves under the left one.
+     ---- end ---- */
+  return (
+    <div className="stay-page">
+      <div className="stay-main">
+        <Link to="/" className="back-link"><ChevronLeftIcon size={16} /> Rooms</Link>
+        <div className="stay-title">
+          <span className="stay-room">{stay.room_number}</span>
+          <h1>{stay.guest.full_name}</h1>
+          {can("guest.update") && (
+            <ActionButton className="link" onClick={() => setDialog({ kind: "edit-guest" })}>Edit guest</ActionButton>
+          )}
+        </div>
+        <div className="stay-facts">
+          <span className="stay-phone"><PhoneIcon size={14} /> {stay.guest.phone}</span>
+          <span>{stay.stay_plan_name} · {stay.occupancy} guest{stay.occupancy === 1 ? "" : "s"}</span>
+          <span>In {dateTime(stay.actual_check_in_at)}</span>
+          {stay.actual_checkout_at ? (
+            <span><strong>Checked out</strong> {dateTime(stay.actual_checkout_at)}</span>
+          ) : active && (
+            <span><strong>Expected checkout</strong> {stay.expected_checkout_at ? dateTime(stay.expected_checkout_at) : "not set"}</span>
+          )}
+        </div>
+
+        <div className="price-card">
+          <div className="price-text">
+            <span className="price-big">{money(stay.agreed_price)}</span>
+            <span className="muted"> / {perPeriod}</span>
+            <span className="muted price-notes">
+              {Number(stay.discount_percent) > 0 && `Listed ${money(stay.listed_price)} · ${stay.discount_percent}% off · `}
+              grace {stay.grace_minutes} min
+            </span>
+          </div>
+          <div className="row">
+            {active && can("stay.override_rate") && (
+              <ActionButton className="soft-btn" onClick={() => setDialog({ kind: "update-price" })}>Update price</ActionButton>
+            )}
+            {active && can("folio.reverse") && (
+              <ActionButton className="soft-btn" onClick={() => setDialog({ kind: "correct-price" })}>Correct price</ActionButton>
+            )}
+          </div>
+        </div>
+
+        <div className="folio-head">
+          <h2>Folio</h2>
+          <span className="muted">Latest first · {lines.length} entr{lines.length === 1 ? "y" : "ies"}</span>
+        </div>
+        <div className="table-wrap folio-table">
+          <table>
+            <thead>
+              <tr><th>When</th><th>Type</th><th>Details</th><th className="num">Amount</th><th /></tr>
+            </thead>
+            <tbody>
+              {lines.map((t) => (
+                <tr key={t.id} className={t.is_reversed ? "reversed" : ""}>
+                  <td className="muted-cell">{dateTime(when(t))}</td>
+                  <td>{TXN_LABELS[t.txn_type]}</td>
+                  <td>
+                    {t.description}
+                    {t.payment_method && ` · ${t.payment_method.replace("_", " ")}`}
+                    {t.reference && <span className="muted"> · {t.reference}</span>}
+                    {t.related_txn_id && <span className="muted"> · for #{t.related_txn_id}</span>}
+                    {t.reason && <div className="muted">{t.reason}</div>}
+                  </td>
+                  <td className="num amount">{t.direction === "credit" ? "−" : ""}{money(t.amount)}</td>
+                  <td className="num row-actions">
+                    {canWaive(t) && (
+                      <ActionButton className="link" onClick={() => setDialog({ kind: "waive", txn: t })}>Waive</ActionButton>
+                    )}
+                    {canReverse(t) && (
+                      <ActionButton className="link" onClick={() => setDialog({ kind: "reverse", txn: t })}>Reverse</ActionButton>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <aside className="stay-side">
+        <div className="side-card balance-card">
+          <div className="balance-top">
+            <div>
+              <strong>{state.title}</strong>
+              <span className="muted">Folio {folio.status}{!active && ` · ${stay.status.replace("_", " ")}`}</span>
+            </div>
+            <div className={`balance-big ${state.key}`}>
+              <strong>{money(Math.abs(balance))}</strong>
+              <span>{state.tag}</span>
+            </div>
+          </div>
+          <div className="balance-figures">
+            <div><span>Charged</span><strong>{money(charged)}</strong></div>
+            <div><span>Paid</span><strong>{money(paid)}</strong></div>
+            <div><span>Balance</span><strong>{money(balance)}</strong></div>
+          </div>
+          {canPay && <ActionButton className="primary wide-btn" onClick={() => setDialog({ kind: "payment" })}>Take payment</ActionButton>}
+          {active && can("stay.check_out") && (
+            <ActionButton className="secondary wide-btn" onClick={() => setDialog({ kind: "checkout" })}>Check out</ActionButton>
+          )}
+        </div>
+
+        {actions.length > 0 && (
+          <div className="side-card action-list">
+            {actions.map(([label, icon, run]) => (
+              <ActionButton key={label} onClick={run}>{icon} {label}</ActionButton>
+            ))}
+          </div>
+        )}
+
+        {active && can("stay.check_in") && (
+          <ActionButton className="cancel-link" onClick={() => setDialog({ kind: "cancel" })}>Cancel check-in</ActionButton>
+        )}
+      </aside>
+
+      {dialogs}
     </div>
   );
 }
@@ -151,7 +263,7 @@ export function StayPage() {
 // ---- How this works ----
 // Check out opens this dialog instead of checking out at once (owner, 2026-11-23).
 // - Default: the checkout time is now (the moment the button in the dialog is pressed).
-// - "The guest left earlier": a date + time, sent as checkout_at. The API saves it as the
+// - "The guest left earlier": a date + time (the new date/time boxes, starting at now), sent as checkout_at. The API saves it as the
 //   checkout time and stops room charges there. Further back than the lodge's backdate window
 //   (Setup → Settings) a reason box appears; the API also requires a manager for that.
 // - Leaving with money owed: the API answers reason_required (for the balance). If this user
@@ -207,40 +319,44 @@ function CheckoutDialog({ stay, balance, onClose }: { stay: StayDetail; balance:
 
   return (
     <Modal title="Check out" onClose={onClose}>
-      <form onSubmit={submit} className="stack">
-        <div>
-          <strong>Room {stay.room_number} · {stay.guest.full_name}</strong>
-          <div className="muted">
-            {balance > 0 ? `Guest owes ${money(balance)}` : balance < 0 ? `Guest is owed ${money(-balance)}` : "Bill settled"}
+      <form onSubmit={submit} className="dlg-form">
+        <div className="dlg-body">
+          <div className="co-who">
+            <strong>Room {stay.room_number} · {stay.guest.full_name}</strong>
+            <span className={balance > 0 ? "co-owes" : ""}>
+              {balance > 0 ? `Guest owes ${money(balance)}` : balance < 0 ? `Guest is owed ${money(-balance)}` : "Bill settled"}
+            </span>
           </div>
+
+          <label className="check">
+            <input type="checkbox" checked={earlier} onChange={(e) => setEarlier(e.target.checked)} />
+            The guest left earlier
+          </label>
+          {earlier ? (
+            <label>Left at<DateTimePicker onChange={setLeftLocal} required startNow dateTitle="Check-out Date" max={nowParts()[0]} /></label>
+          ) : (
+            <p>Checkout time: now</p>
+          )}
+          {showBackdateReason && (
+            <label>Reason (needed beyond {backdateWindow} min)
+              <input value={backdateReason} onChange={(e) => setBackdateReason(e.target.value)} required
+                     data-error="Enter why the checkout is backdated" />
+            </label>
+          )}
+
+          {owing !== null && (
+            <label>
+              The guest owes {money(owing)}. The stay moves to Pending balances. Why is the guest leaving without paying?
+              <textarea value={forceReason} onChange={(e) => setForceReason(e.target.value)} required rows={3} autoFocus
+                        data-error="Enter why the guest is leaving without paying" />
+            </label>
+          )}
+
+          <ErrorBox error={error} />
         </div>
-
-        <label className="check">
-          <input type="checkbox" checked={earlier} onChange={(e) => setEarlier(e.target.checked)} />
-          The guest left earlier
-        </label>
-        {earlier ? (
-          <label>Left at<DateTimeInput onChange={setLeftLocal} required /></label>
-        ) : (
-          <span className="muted">Checkout time: now</span>
-        )}
-        {showBackdateReason && (
-          <label>Reason (needed beyond {backdateWindow} min)
-            <input value={backdateReason} onChange={(e) => setBackdateReason(e.target.value)} required />
-          </label>
-        )}
-
-        {owing !== null && (
-          <label>
-            The guest owes {money(owing)}. The stay moves to Pending balances. Why is the guest leaving without paying?
-            <textarea value={forceReason} onChange={(e) => setForceReason(e.target.value)} required rows={3} autoFocus />
-          </label>
-        )}
-
-        <ErrorBox error={error} />
-        <div className="row end">
-          <button type="button" className="secondary" onClick={onClose}>Cancel</button>
-          <ActionButton type="submit" className="danger" disabled={busy}>
+        <div className="dlg-foot">
+          <button type="button" onClick={onClose}>Cancel</button>
+          <ActionButton type="submit" className="dlg-go danger" disabled={busy}>
             {busy ? "Saving…" : owing !== null ? "Check out with balance" : "Check out"}
           </ActionButton>
         </div>
@@ -260,7 +376,7 @@ function MethodSelect({ value, onChange }: { value: string; onChange: (v: string
   }, [value, data]);
   return (
     <label>Method
-      <select value={value} onChange={(e) => onChange(e.target.value)} required>
+      <select value={value} onChange={(e) => onChange(e.target.value)} required data-error="Choose a payment method">
         {!data && <option value="">Loading…</option>}
         {active.map((m) => <option key={m.id} value={m.id}>{m.name} → {m.account_name}</option>)}
       </select>
@@ -269,7 +385,7 @@ function MethodSelect({ value, onChange }: { value: string; onChange: (v: string
   );
 }
 
-function PaymentDialog({ stayId, owed, onClose }: { stayId: number; owed: number; onClose: () => void }) {
+export function PaymentDialog({ stayId, owed, onClose }: { stayId: number; owed: number; onClose: () => void }) {
   const [amount, setAmount] = useState(owed > 0 ? owed.toFixed(2) : "");
   const [method, setMethod] = useState("");
   const [reference, setReference] = useState("");
@@ -300,8 +416,8 @@ function EditGuestDialog({ guest, onClose }: { guest: Guest; onClose: () => void
                onSubmit={() => api.patch(`/guests/${guest.id}`, {
                  full_name: name, phone, email: email.trim() || null, address: address.trim() || null,
                })}>
-      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} required autoFocus /></label>
-      <label>Phone<input value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={25} required inputMode="tel" /></label>
+      <label>Name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} required autoFocus data-error="Enter the guest's name" /></label>
+      <label>Phone<input value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={25} required inputMode="tel" data-error="Enter the guest's phone number" /></label>
       <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
       <label>Address<textarea value={address} onChange={(e) => setAddress(e.target.value)} maxLength={300} rows={2} /></label>
       <p className="muted">This changes the guest on all their stays. If the wrong person was checked in, don't edit them here.</p>
@@ -315,7 +431,7 @@ function ChargeDialog({ stayId, onClose }: { stayId: number; onClose: () => void
   return (
     <FormModal title="Add charge" submitLabel="Add charge" onClose={onClose}
                onSubmit={() => api.post(`/stays/${stayId}/folio/charges`, { amount, description })}>
-      <label>What for<input value={description} onChange={(e) => setDescription(e.target.value)} required autoFocus placeholder="e.g. Dinner, laundry" /></label>
+      <label>What for<input value={description} onChange={(e) => setDescription(e.target.value)} required autoFocus placeholder="e.g. Dinner, laundry" data-error="Enter what the charge is for" /></label>
       <label>Amount<input type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} required /></label>
     </FormModal>
   );
@@ -352,7 +468,7 @@ function ExtendDialog({ stayId, onClose }: { stayId: number; onClose: () => void
   return (
     <FormModal title="Extend stay" submitLabel="Save" onClose={onClose}
                onSubmit={() => api.patch(`/stays/${stayId}/extend`, { expected_checkout_at: localInputToIso(when) })}>
-      <label>Expected checkout<DateTimeInput onChange={setWhen} required /></label>
+      <label>Expected checkout<DateTimePicker onChange={setWhen} required dateTitle="Expected Checkout" min={nowParts()[0]} /></label>
       <span className="muted">Charges keep posting while the guest stays; this is only a note for the desk.</span>
     </FormModal>
   );
@@ -370,7 +486,7 @@ function ChangeRoomDialog({ stay, onClose }: { stay: StayDetail; onClose: () => 
                onSubmit={() => api.post(`/stays/${stay.id}/change-room`, {
                  new_room_id: Number(roomId), agreed_price: price || null, reason: reason || null })}>
       <label>New room
-        <select value={roomId} onChange={(e) => setRoomId(e.target.value)} required>
+        <select value={roomId} onChange={(e) => setRoomId(e.target.value)} required data-error="Choose the new room">
           <option value="">Choose…</option>
           {free.map((r) => <option key={r.id} value={r.id}>{r.room_number} · {r.room_type_name}</option>)}
         </select>
@@ -461,4 +577,157 @@ function UpdatePriceDialog({ stay, onClose }: { stay: StayDetail; onClose: () =>
       <label>Reason<input value={reason} onChange={(e) => setReason(e.target.value)} required placeholder="e.g. staying a week, second guest joined" /></label>
     </FormModal>
   );
+}
+
+/* ---- How this works ----
+   StayPhone: the stay page on a phone (mobile design, 2026-12-05). Same data, rules and dialogs as
+   the laptop page; only the layout differs.
+   - Top: "‹ Rooms" and Edit guest; the room number + guest name; the phone; plan · guests · check-in
+     time; Expected checkout (or Checked out).
+   - The balance card (Guest owes / Lodge owes / Settled / Pending with DUE, REFUND, SETTLED,
+     PENDING), then the price card (price per day/period, grace, listed price and discount; Update
+     price / Correct price side by side).
+   - The other actions as a row of buttons (Add charge, Change room, Extend; Refund and Convert when
+     they apply), then the folio as a list, latest first. A line's "•••" opens a small menu from the
+     bottom with Waive / Reverse (only those allowed); lines with neither have no "•••".
+   - Take payment and Check out stay fixed at the bottom of the screen (the tab bar is hidden on this
+     page), with Cancel check-in below them.
+   ---- end ---- */
+function StayPhone({ stay, state, perPeriod, lines, when, actions, canPay, active, canWaive, canReverse, setDialog, dialogs }: {
+  stay: StayDetail;
+  state: ReturnType<typeof balanceState>;
+  perPeriod: string;
+  lines: Transaction[];
+  when: (t: Transaction) => string;
+  actions: [string, ReactNode, () => void][];
+  canPay: boolean;
+  active: boolean;
+  canWaive: (t: Transaction) => boolean;
+  canReverse: (t: Transaction) => boolean;
+  setDialog: (d: Dialog) => void;
+  dialogs: ReactNode;
+}) {
+  const { can } = useSession();
+  const [menu, setMenu] = useState<Transaction | null>(null);
+  const balance = Number(stay.folio.balance);
+  const showBar = canPay || (active && can("stay.check_out")) || (active && can("stay.check_in"));
+
+  return (
+    <div className={`stay-page stay-mobile ${showBar ? "has-bar" : ""}`}>
+      <div className="sp-top">
+        <Link to="/" className="back-link"><ChevronLeftIcon size={16} /> Rooms</Link>
+        {can("guest.update") && (
+          <ActionButton className="link" onClick={() => setDialog({ kind: "edit-guest" })}>Edit guest</ActionButton>
+        )}
+      </div>
+      <div className="stay-title">
+        <span className="stay-room">{stay.room_number}</span>
+        <h1>{stay.guest.full_name}</h1>
+      </div>
+      <span className="stay-phone-no"><PhoneIcon size={14} /> {stay.guest.phone}</span>
+      <div className="sp-facts">
+        <span>{stay.stay_plan_name} · {stay.occupancy} guest{stay.occupancy === 1 ? "" : "s"} · In {dateTime(stay.actual_check_in_at)}</span>
+        {stay.actual_checkout_at ? (
+          <span><strong>Checked out</strong> {dateTime(stay.actual_checkout_at)}</span>
+        ) : active && (
+          <span><strong>Expected checkout</strong> {stay.expected_checkout_at ? dateTime(stay.expected_checkout_at) : "not set"}</span>
+        )}
+      </div>
+
+      <div className="side-card sp-balance">
+        <div>
+          <strong>{state.title}</strong>
+          <span className="muted">Folio {stay.folio.status}{!active && ` · ${stay.status.replace("_", " ")}`}</span>
+        </div>
+        <div className={`balance-big ${state.key}`}>
+          <strong>{money(Math.abs(balance))}</strong>
+          <span>{state.tag}</span>
+        </div>
+      </div>
+
+      <div className="side-card sp-price">
+        <div className="sp-price-top">
+          <span><span className="price-big">{money(stay.agreed_price)}</span><span className="muted"> / {perPeriod}</span></span>
+          <span className="muted">grace {stay.grace_minutes} min</span>
+        </div>
+        {Number(stay.discount_percent) > 0 && (
+          <span className="muted sp-small">Listed {money(stay.listed_price)} · {stay.discount_percent}% off</span>
+        )}
+        {active && (can("stay.override_rate") || can("folio.reverse")) && (
+          <div className="sp-two">
+            {can("stay.override_rate") && (
+              <ActionButton className="soft-btn" onClick={() => setDialog({ kind: "update-price" })}>Update price</ActionButton>
+            )}
+            {can("folio.reverse") && (
+              <ActionButton className="soft-btn" onClick={() => setDialog({ kind: "correct-price" })}>Correct price</ActionButton>
+            )}
+          </div>
+        )}
+      </div>
+
+      {actions.length > 0 && (
+        <div className="sp-actions">
+          {actions.map(([label, , run]) => <ActionButton key={label} onClick={run}>{label}</ActionButton>)}
+        </div>
+      )}
+
+      <div className="sp-folio-head"><span>Folio</span><span>Latest first</span></div>
+      <div className="sp-lines">
+        {lines.map((t) => {
+          const allowed = canWaive(t) || canReverse(t);
+          return (
+            <div key={t.id} className={`sp-line ${t.is_reversed ? "reversed" : ""}`}>
+              <div className="sp-line-main">
+                <span><strong>{TXN_LABELS[t.txn_type]}</strong>{lineDetail(t) && <span className="muted"> · {lineDetail(t)}</span>}</span>
+                <span className="muted sp-small">{dateTime(when(t))}</span>
+                {t.reason && <span className="muted sp-small">{t.reason}</span>}
+              </div>
+              <strong className="sp-amount">{t.direction === "credit" ? "−" : ""}{money(t.amount)}</strong>
+              {allowed ? (
+                <button type="button" className="sp-more" onClick={() => setMenu(t)} aria-label="More">•••</button>
+              ) : <span className="sp-more-space" />}
+            </div>
+          );
+        })}
+      </div>
+
+      {showBar && (
+        <div className="sp-bar">
+          <div className="sp-bar-buttons">
+            {canPay && <ActionButton className="primary wide-btn" onClick={() => setDialog({ kind: "payment" })}>Take payment</ActionButton>}
+            {active && can("stay.check_out") && (
+              <ActionButton className="secondary wide-btn" onClick={() => setDialog({ kind: "checkout" })}>Check out</ActionButton>
+            )}
+          </div>
+          {active && can("stay.check_in") && (
+            <ActionButton className="cancel-link" onClick={() => setDialog({ kind: "cancel" })}>Cancel check-in</ActionButton>
+          )}
+        </div>
+      )}
+
+      {menu && (
+        <div className="sheet-backdrop" onClick={() => setMenu(null)}>
+          <div className="sheet" role="dialog" aria-label="Line actions" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-title">
+              <strong>{TXN_LABELS[menu.txn_type]}{lineDetail(menu) && ` · ${lineDetail(menu)}`}</strong>
+              <span className="muted">{money(menu.amount)} · {dateTime(when(menu))}</span>
+            </div>
+            {canWaive(menu) && (
+              <ActionButton onClick={() => { setDialog({ kind: "waive", txn: menu }); setMenu(null); }}>Waive</ActionButton>
+            )}
+            {canReverse(menu) && (
+              <ActionButton onClick={() => { setDialog({ kind: "reverse", txn: menu }); setMenu(null); }}>Reverse</ActionButton>
+            )}
+            <button type="button" className="secondary" onClick={() => setMenu(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {dialogs}
+    </div>
+  );
+}
+
+// The short detail after a line's type: the description, or the payment method.
+function lineDetail(t: Transaction): string {
+  return [t.description, t.payment_method?.replace("_", " ")].filter(Boolean).join(" · ");
 }
