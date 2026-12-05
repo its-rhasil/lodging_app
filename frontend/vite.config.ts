@@ -11,7 +11,8 @@ export default defineConfig({
       // "prompt": a new version waits until staff press "Update now" (src/UpdateBanner.tsx),
       // so a push never reloads the page under someone's half-filled form.
       registerType: "prompt",
-      includeAssets: ["icon.svg"],
+      // Cached for offline use too; apple-touch-icon.png is the iPhone home-screen icon (index.html).
+      includeAssets: ["icon.svg", "apple-touch-icon.png"],
       manifest: {
         name: "FrontdeskInn",
         short_name: "FrontDesk",

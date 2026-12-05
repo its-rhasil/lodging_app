@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f4efe6" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <!-- iPhone/iPad home-screen icon: iOS ignores SVG icons and needs a 180x180 PNG. It is a full
+         square on purpose: iOS rounds the corners itself (transparent corners would turn black). -->
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>FrontdeskInn</title>
     <script>
       // Apply the saved theme before the page paints (no light flash in dark mode).
