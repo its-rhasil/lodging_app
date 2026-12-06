@@ -25,6 +25,12 @@ function expectedCheckoutIso(expected: string, arrivedLocal: string): string | n
   return moment.toISOString();
 }
 
+// A moment as the date and time boxes show it (the desk's local time): ["YYYY-MM-DD", "HH:mm"].
+function localParts(d: Date): [string, string] {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return [`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}`];
+}
+
 /* ---- How this works ----
    Check-in page (redesign from the owner's images, 2026-12-06). Same request as before
    (POST /stays); only the layout changed.
@@ -45,6 +51,10 @@ function expectedCheckoutIso(expected: string, arrivedLocal: string): string | n
    - Times: "arrived earlier" shows the arrival date and time (starting at now); going back further
      than the lodge's window needs a reason. Expected checkout: a date, and a time or "Same as
      check-in".
+   - Default expected checkout (owner, 2026-12-06): in a rolling 24-hour lodge it starts as the
+     arrival time plus the chosen plan's length (24-hour plan -> 24 hours later, 12-hour plan ->
+     12 hours later). It follows the plan and a backdated arrival until staff change the date or
+     time themselves; clearing the date leaves no expected checkout.
    ---- end ---- */
 export function CheckInPage() {
   const { roomId } = useParams();
@@ -75,6 +85,7 @@ export function CheckInPage() {
   const [backdateReason, setBackdateReason] = useState("");
   const [expectedDate, setExpectedDate] = useState("");
   const [expectedTime, setExpectedTime] = useState("");
+  const [expectedEdited, setExpectedEdited] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -96,7 +107,28 @@ export function CheckInPage() {
   const per = (o: Offer | null) => (o?.period_hours === 24 ? "day" : `${o?.period_hours ?? 0}h`);
 
   const checkInLocal = backdate && arrivedDate && arrivedTime ? `${arrivedDate}T${arrivedTime}` : "";
-  const expectedLocal = expectedDate ? (expectedTime ? `${expectedDate}T${expectedTime}` : expectedDate) : "";
+  // Default expected checkout: arrival + the plan's length (rolling 24-hour lodges only).
+  const rolling = settings?.billing_mode === "rolling_24h";
+  const defaultCheckout = (arrival: Date) =>
+    new Date(arrival.getTime() + (offer?.period_hours ?? 0) * 3600000);
+  const useDefault = rolling && offer !== null && !expectedEdited;
+  const [defaultDate, defaultTime] = localParts(defaultCheckout(checkInLocal ? new Date(checkInLocal) : new Date()));
+  const shownExpectedDate = useDefault ? defaultDate : expectedDate;
+  const shownExpectedTime = useDefault ? defaultTime : expectedTime;
+  const expectedLocal = shownExpectedDate
+    ? (shownExpectedTime ? `${shownExpectedDate}T${shownExpectedTime}` : shownExpectedDate)
+    : "";
+  // The first change by staff keeps what they were looking at and stops the default.
+  const changeExpectedDate = (value: string) => {
+    setExpectedDate(value);
+    setExpectedTime(shownExpectedTime);
+    setExpectedEdited(true);
+  };
+  const changeExpectedTime = (value: string) => {
+    setExpectedDate(shownExpectedDate);
+    setExpectedTime(value);
+    setExpectedEdited(true);
+  };
 
   const backdateMinutes = useMemo(() => {
     if (!checkInLocal) return 0;
@@ -153,7 +185,10 @@ export function CheckInPage() {
         agreed_price: price === "" ? null : price, rate_reason: rateReason || null,
         check_in_at: checkInLocal ? localInputToIso(checkInLocal) : null,
         backdate_reason: backdateReason || null,
-        expected_checkout_at: expectedCheckoutIso(expectedLocal, checkInLocal),
+        // Default: measured from the arrival at the moment of saving, so it is exactly one plan length.
+        expected_checkout_at: useDefault
+          ? defaultCheckout(checkInLocal ? new Date(checkInLocal) : new Date()).toISOString()
+          : expectedCheckoutIso(expectedLocal, checkInLocal),
       };
       if (guestId) body.guest_id = guestId;
       else body.guest = { full_name: fullName, phone, email: email || null, address: address || null };
@@ -355,10 +390,10 @@ export function CheckInPage() {
           <div className="ci-field">
             <span className="ci-label">Expected checkout {optional}</span>
             <div className="dt-when">
-              <DateField value={expectedDate} onChange={setExpectedDate} title="Expected Checkout"
-                         label="Expected checkout date" required={expectedTime !== ""}
+              <DateField value={shownExpectedDate} onChange={changeExpectedDate} title="Expected Checkout"
+                         label="Expected checkout date" required={shownExpectedTime !== ""}
                          min={checkInLocal ? arrivedDate : nowParts()[0]} />
-              <TimeField value={expectedTime} onChange={setExpectedTime} placeholder="Same as check-in"
+              <TimeField value={shownExpectedTime} onChange={changeExpectedTime} placeholder="Same as check-in"
                          label="Expected checkout time" />
             </div>
           </div>

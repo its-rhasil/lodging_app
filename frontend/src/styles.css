@@ -244,12 +244,44 @@ button.icon-text { display: inline-flex; align-items: center; gap: 8px; font-wei
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
 .rc-meta { font-size: 12px; color: var(--muted); }
-.rc-balance { margin-top: auto; align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
+.rc-balance { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
 .rc-balance, .rc-balance.owes, .rc-balance.credit { color: var(--text); font-weight: 400; }
 .rc-balance strong { font-size: 15px; font-weight: 700; }
 .rc-balance.credit strong { color: var(--credit); }
 .rc-balance span { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .rc-balance span { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Bottom row of an occupied card: the checkout countdown (if any) on the left, the balance right. */
+.rc-foot { margin-top: auto; display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
+
+/* Checkout warning (owner, 2026-12-06). Colours live on the card only (not the theme palette):
+   --warn is orange within the last hour, red (the theme's danger colour) once overdue. The orange
+   is brighter than the Cleaning amber so the two don't look alike. */
+.room-card { --soon: #e0600f; }
+[data-theme="dark"] .room-card { --soon: #ff9b52; }
+.room-card.checkout-soon { --warn: var(--soon); }
+.room-card.checkout-overdue { --warn: var(--danger); }
+.room-card.checkout-soon,
+.room-card.checkout-overdue {
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--line));
+  background: color-mix(in srgb, var(--warn) 7%, var(--card));
+}
+[data-theme="dark"] .room-card.checkout-soon,
+[data-theme="dark"] .room-card.checkout-overdue {
+  background: color-mix(in srgb, var(--warn) 10%, var(--card));
+}
+.room-card.checkout-soon.clickable:hover,
+.room-card.checkout-overdue.clickable:hover { border-color: var(--warn); }
+.rc-pill {
+  flex-shrink: 0; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap;
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+}
+.rc-left {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0;
+  font-size: 12px; font-weight: 600; color: var(--warn); line-height: 1.2;
+}
+.rc-left svg { flex-shrink: 0; }
 
 /* Balance states, dark theme only (owner's design, 2026-12-05):
    owes (DUE) white amount, grey tag · refund (lodge owes) teal amount and tag · settled all grey. */

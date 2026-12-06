@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api, errorText } from "../api";
 import { balanceClass, dateTime, dayLabel, money } from "../format";
-import { CheckIcon, ChevronRightIcon, RefreshIcon, RefundIcon, WrenchIcon } from "../icons";
+import { CheckIcon, ChevronRightIcon, ClockIcon, RefreshIcon, RefundIcon, WrenchIcon } from "../icons";
 import { useSession } from "../session";
 import type { Dashboard, RoomCard } from "../types";
 import { ActionButton, ErrorBox, Loading } from "../ui";
@@ -185,6 +185,50 @@ const STATUS_LABEL: Record<RoomCard["status"], string> = {
 };
 
 /* ---- How this works ----
+   Checkout warning (owner, 2026-12-06), so the desk can remind the guest:
+   - useNow: the current time, refreshed every 30 seconds while the card is on screen, so the
+     warning appears and the minutes count down without pressing Refresh.
+   - checkoutWarning: compares the expected checkout with now. Within the last hour -> "soon"
+     with "45 min remaining"; at or past the time -> "overdue" with "Overdue by 20 min" (hours
+     shown as "2 h 5 min"). More than an hour away, or no expected checkout -> no warning.
+   ---- end ---- */
+const SOON_MINUTES = 60;
+
+function useNow(everyMs: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (everyMs === null) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), everyMs);
+    return () => clearInterval(timer);
+  }, [everyMs]);
+  return now;
+}
+
+function minutesText(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (rest === 0) return `${hours} h`;
+  return `${hours} h ${rest} min`;
+}
+
+type CheckoutWarning = { kind: "soon" | "overdue"; text: string } | null;
+
+function checkoutWarning(expectedAt: string | null | undefined, now: number): CheckoutWarning {
+  if (!expectedAt) return null;
+  const msLeft = new Date(expectedAt).getTime() - now;
+  if (msLeft > SOON_MINUTES * 60000) return null;
+  if (msLeft > 0) {
+    const minutes = Math.max(1, Math.ceil(msLeft / 60000));
+    return { kind: "soon", text: `${minutesText(minutes)} remaining` };
+  }
+  const minutesOver = Math.floor(-msLeft / 60000);
+  if (minutesOver < 1) return { kind: "overdue", text: "Checkout time now" };
+  return { kind: "overdue", text: `Overdue by ${minutesText(minutesOver)}` };
+}
+
+/* ---- How this works ----
    Room card (redesign, 2026-12-05). Every card is the same height.
    - Top: the room number in a tinted box coloured by status, and the status on the right (a dot,
      or a wrench for Maintenance). Below: the room type.
@@ -194,6 +238,10 @@ const STATUS_LABEL: Record<RoomCard["status"], string> = {
      blocked room), and below it the other status buttons (Cleaning / Block, whichever the room
      isn't already) sharing one row. Buttons only show with their permission. If a status change
      fails, the error replaces that row.
+   - Checkout warning (owner, 2026-12-06): within an hour of the expected checkout the card gets
+     an orange border and tint, an orange "Checkout soon" pill in place of the status, and
+     "45 min remaining" with a clock at the bottom left. Once the time is reached it turns red:
+     an "Overdue" pill and "Overdue by 20 min".
    ---- end ---- */
 /* ---- How this works ----
    useRoomActions: what a room's buttons do, shared by the laptop card and the phone row.
@@ -236,18 +284,24 @@ function RoomTile({ room, onChanged }: { room: RoomCard; onChanged: () => void }
   const stay = room.stay;
   const otherStatuses = (["cleaning", "maintenance"] as const).filter((s) => s !== room.status);
   const label = (status: string) => (status === "cleaning" ? "Cleaning" : "Block");
+  const now = useNow(stay?.expected_checkout_at ? 30000 : null);
+  const warning = checkoutWarning(stay?.expected_checkout_at, now);
 
   return (
-    <div className={`room-card ${room.status} ${stay ? "clickable" : ""}`}
+    <div className={`room-card ${room.status} ${stay ? "clickable" : ""} ${warning ? `checkout-${warning.kind}` : ""}`}
          onClick={openStay}
          role={stay ? "link" : undefined}
          title={stay ? `Open ${stay.guest_name}'s stay` : undefined}>
       <div className="rc-top">
         <span className="rc-num">{room.room_number}</span>
-        <span className="rc-status">
-          {room.status === "maintenance" ? <WrenchIcon size={12} /> : <span className="dot" />}
-          {STATUS_LABEL[room.status]}
-        </span>
+        {warning ? (
+          <span className="rc-pill">{warning.kind === "soon" ? "Checkout soon" : "Overdue"}</span>
+        ) : (
+          <span className="rc-status">
+            {room.status === "maintenance" ? <WrenchIcon size={12} /> : <span className="dot" />}
+            {STATUS_LABEL[room.status]}
+          </span>
+        )}
       </div>
       <span className="rc-type">{room.room_type_name}</span>
 
@@ -257,9 +311,14 @@ function RoomTile({ room, onChanged }: { room: RoomCard; onChanged: () => void }
           <span className="rc-meta ellipsis" title={`${stay.stay_plan_name} · checked in ${dateTime(stay.actual_check_in_at)}`}>
             {stay.stay_plan_name} · In {dateTime(stay.actual_check_in_at)}
           </span>
-          <div className={`rc-balance ${balanceClass(stay.balance)}`}>
-            <strong>{money(Math.abs(balance))}</strong>
-            <span>{balanceTag}</span>
+          <div className="rc-foot">
+            {warning && (
+              <span className="rc-left"><ClockIcon size={13} /> {warning.text}</span>
+            )}
+            <div className={`rc-balance ${balanceClass(stay.balance)}`}>
+              <strong>{money(Math.abs(balance))}</strong>
+              <span>{balanceTag}</span>
+            </div>
           </div>
         </div>
       ) : (
