@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import { api, errorText } from "../api";
 import { balanceClass, dateTime, dayLabel, money } from "../format";
-import { CheckIcon, ChevronRightIcon, ClockIcon, RefreshIcon, RefundIcon, WrenchIcon } from "../icons";
+import { CheckIcon, ClockIcon, RefreshIcon, RefundIcon, WrenchIcon } from "../icons";
 import { useSession } from "../session";
 import type { Dashboard, RoomCard } from "../types";
 import { ActionButton, ErrorBox, Loading } from "../ui";
@@ -97,8 +97,8 @@ export function DashboardPage() {
   /* ---- How this works ----
      Rooms page (redesign, 2026-12-05), laptop layout:
      - Heading: "Rooms", below it the number of rooms and today's date (lodge timezone). On the
-       right, the red pending-balances button (only when someone owes; opens Pending balances) and
-       Refresh.
+       right, Refresh. Pending balances are not shown here (owner, 2026-12-17): only on their
+       own page, reached from the menu.
      - Filter chips (All / Available / Occupied / Cleaning / Maintenance, each with its count and a
        coloured dot) show only the rooms in that status. "Group by" (None / Room type / Floor) is a
        segmented switch, remembered on this device as before.
@@ -108,21 +108,11 @@ export function DashboardPage() {
     <div className="rooms-page">
       {mobile && (
         /* Phone header (mobile design, 2026-12-05): app name, title, Refresh and the user button
-           (opens the menu panel: Setup, theme, Log out), then the pending-balances card. */
+           (opens the menu panel: Setup, theme, Log out). */
         <>
           <PhoneHeader title="Rooms">
             <button className="m-round" onClick={reload} aria-label="Refresh"><RefreshIcon size={18} /></button>
           </PhoneHeader>
-          {s.pending_balances_count > 0 && (
-            <Link className="m-pending" to="/pending">
-              <span>
-                <strong>{s.pending_balances_count} pending balance{s.pending_balances_count === 1 ? "" : "s"}</strong>
-                <small>Checked-out guests who still owe</small>
-              </span>
-              <strong className="m-pending-amount">{money(s.pending_balances_total)}</strong>
-              <ChevronRightIcon size={16} />
-            </Link>
-          )}
         </>
       )}
       <div className="page-head">
@@ -131,13 +121,6 @@ export function DashboardPage() {
           <p className="muted">{s.total_rooms} rooms · {dayLabel()}</p>
         </div>
         <div className="row">
-          {s.pending_balances_count > 0 && (
-            <Link className="pending-btn" to="/pending">
-              {s.pending_balances_count} pending balance{s.pending_balances_count === 1 ? "" : "s"}
-              <strong>{money(s.pending_balances_total)}</strong>
-              <ChevronRightIcon size={16} />
-            </Link>
-          )}
           <button className="secondary icon-text" onClick={reload}><RefreshIcon size={16} /> Refresh</button>
         </div>
       </div>
